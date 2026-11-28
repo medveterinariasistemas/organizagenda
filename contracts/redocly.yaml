@@ -1,0 +1,13 @@
+telemetry: off
+extends:
+  - minimal
+rules:
+  operation-summary: off
+  operation-operationId: error
+  operation-operationId-unique: error
+  operation-parameters-unique: error
+  path-parameters-defined: error
+  security-defined: error
+  no-schema-type-mismatch: error
+  no-enum-type-mismatch: error
+  no-required-schema-properties-undefined: error

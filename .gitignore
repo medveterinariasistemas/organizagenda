@@ -1,0 +1,20 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+*.test
+backend/bin/
+deploy/secrets/
+.DS_Store
+
+# entregas e backups locais
+_backup_*/
+*.tgz
+.pytest_cache/
+__pycache__/
+.vite/
+*.tsbuildinfo

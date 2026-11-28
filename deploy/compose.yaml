@@ -1,0 +1,267 @@
+name: ${COMPOSE_PROJECT_NAME:?Run python3 deploy/create-local-secrets.py first}
+
+x-runtime: &runtime
+  profiles: [runtime]
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  cap_add: [DAC_OVERRIDE]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  stop_grace_period: 25s
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-application: &application
+  APP_ENV: production
+  APP_VERSION: ${APP_VERSION:-dev}
+  # Só o Nginx (rede frontend) pode informar o IP real da cliente.
+  TRUSTED_PROXIES: ${FRONTEND_SUBNET:-172.30.80.0/24}
+  APP_ORIGIN: ${APP_ORIGIN:-https://localhost:8443}
+  DATABASE_URL_FILE: /run/secrets/application_database_url
+  HTTP_ADDR: :8080
+  # Supabase Auth (login, cadastro, senhas). Obrigatório em produção; veja deploy/SUPABASE.md.
+  SUPABASE_URL: ${SUPABASE_URL:-}
+  SUPABASE_PUBLISHABLE_KEY: ${SUPABASE_PUBLISHABLE_KEY:-}
+  SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+  # E-mails de acesso pelo Resend (Send Email Hook do Supabase).
+  SUPABASE_EMAIL_HOOK_SECRET: ${SUPABASE_EMAIL_HOOK_SECRET:-}
+  RESEND_API_KEY: ${RESEND_API_KEY:-}
+  EMAIL_FROM: ${EMAIL_FROM:-}
+  EMAIL_REPLY_TO: ${EMAIL_REPLY_TO:-}
+  # Só para testar o pacote sem Supabase: libera o login por senha local em produção.
+  ALLOW_PASSWORD_LOGIN: ${ALLOW_PASSWORD_LOGIN:-0}
+
+services:
+  postgres:
+    image: docker.io/library/postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
+    container_name: ${COMPOSE_PROJECT_NAME}_postgres
+    environment:
+      POSTGRES_DB: organizagenda
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=trust
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:?Set POSTGRES_PORT in deploy/.env}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./postgres/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    secrets:
+      - postgres_password
+      - migrator_password
+      - application_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d organizagenda"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - database
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  api:
+    <<: *runtime
+    image: ${API_IMAGE:-localhost/organizagenda-api:local}
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: api
+    environment: *application
+    secrets:
+      - application_database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/healthcheck", "api"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    networks: [database, frontend]
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  worker:
+    <<: *runtime
+    image: ${WORKER_IMAGE:-localhost/organizagenda-worker:local}
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: worker
+    environment:
+      <<: *application
+      AUTOMATION_ENABLED: ${AUTOMATION_ENABLED:-false}
+    secrets:
+      - application_database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/healthcheck", "worker"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks: [database]
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  web:
+    <<: *runtime
+    image: ${WEB_IMAGE:-localhost/organizagenda-web:local}
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    ports:
+      - "${HTTPS_BIND_ADDR:-127.0.0.1}:${HTTPS_PORT:-8443}:8443"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    secrets:
+      - tls_certificate
+      - tls_key
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "--no-check-certificate", "https://127.0.0.1:8443/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+    networks: [frontend]
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  migrate:
+    <<: *runtime
+    profiles: [tools]
+    restart: "no"
+    image: ${MIGRATE_IMAGE:-localhost/organizagenda-migrate:local}
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: migrate
+    environment:
+      MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
+    secrets:
+      - migration_database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [database]
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  admin:
+    <<: *runtime
+    profiles: [tools]
+    restart: "no"
+    image: ${ADMIN_IMAGE:-localhost/organizagenda-admin:local}
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+      target: admin
+    environment: *application
+    secrets:
+      - application_database_url
+    stdin_open: true
+    tty: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [database]
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  # ---- New Relic (opcional): docker compose --profile runtime --profile newrelic up -d
+  # Antes: python3 deploy/newrelic/configure.py  (grava a chave em secrets/newrelic/).
+  newrelic-agent:
+    profiles: [newrelic]
+    image: docker.io/newrelic/infrastructure:latest
+    container_name: ${COMPOSE_PROJECT_NAME}_newrelic_agent
+    restart: unless-stopped
+    # Exigências do agente para medir o servidor (CPU, memória, disco, contêineres).
+    cap_add: [SYS_PTRACE]
+    network_mode: host
+    pid: host
+    privileged: true
+    cgroup: host
+    volumes:
+      - "/:/host:ro"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      - "${SECRETS_DIR:-./secrets}/newrelic/newrelic-infra.yml:/etc/newrelic-infra.yml:ro"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+  newrelic-logs:
+    profiles: [newrelic]
+    image: docker.io/fluent/fluent-bit:5.1
+    container_name: ${COMPOSE_PROJECT_NAME}_newrelic_logs
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - "/var/lib/docker/containers:/var/lib/docker/containers:ro"
+      - "./newrelic/fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro"
+      - "${SECRETS_DIR:-./secrets}/newrelic/output.conf:/run/newrelic/output.conf:ro"
+      - newrelic_logs_state:/var/lib/fluent-bit
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+volumes:
+  postgres_data:
+    name: ${COMPOSE_PROJECT_NAME}_postgres_data
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+  newrelic_logs_state:
+    name: ${COMPOSE_PROJECT_NAME}_newrelic_logs_state
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+networks:
+  frontend:
+    name: ${COMPOSE_PROJECT_NAME}_frontend
+    ipam:
+      config:
+        - subnet: ${FRONTEND_SUBNET:-172.30.80.0/24}
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+  database:
+    name: ${COMPOSE_PROJECT_NAME}_database
+    labels:
+      io.organizagenda.scope: ${COMPOSE_PROJECT_NAME}
+
+secrets:
+  postgres_password:
+    file: ${SECRETS_DIR:-./secrets}/postgres_password
+  migrator_password:
+    file: ${SECRETS_DIR:-./secrets}/migrator_password
+  application_password:
+    file: ${SECRETS_DIR:-./secrets}/application_password
+  application_database_url:
+    file: ${SECRETS_DIR:-./secrets}/container_application_database_url
+  migration_database_url:
+    file: ${SECRETS_DIR:-./secrets}/container_migration_database_url
+  tls_certificate:
+    file: ${TLS_CERTIFICATE_FILE:-./secrets/tls.crt}
+  tls_key:
+    file: ${TLS_KEY_FILE:-./secrets/tls.key}

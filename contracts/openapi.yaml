@@ -1,0 +1,3531 @@
+openapi: 3.1.0
+info:
+  title: OrganizaGenda API
+  version: 0.1.0
+  description: |
+    API de mesma origem para a web e contrato independente para o futuro mobile.
+    Sem cadastro publico. IDs sao UUIDs canonicos em letras minusculas.
+    Instantes usam RFC3339 com offset explicito; respostas usam UTC.
+    Atualizacoes concorrentes recebem expected_version inteiro positivo.
+    Listas comuns ordenam por ID ascendente; agenda ordena por inicio/ID e
+    historicos por ocorrencia/ID descendentes, conforme cada operacao.
+    Limit de 1 a 100 (padrao 25), cursor opaco da ultima linha. Nao reutilizar
+    cursores entre negocios/filtros; agenda/historicos rejeitam cursores fora do contexto.
+    Mutacoes autenticadas exigem Origin autorizado e X-CSRF-Token.
+    Erros usam application/problem+json e X-Request-ID gerado pelo servidor.
+    JSON tem limite de 1 MiB e rejeita campos desconhecidos e valores adicionais,
+    exceto webhooks oficiais autenticados, que preservam somente evidencia tipada
+    e toleram metadados adicionais do provedor sem interpretar texto livre.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /webhooks/whatsapp/{channel_id}:
+    parameters:
+      - name: channel_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/ID'}
+        description: |
+          Canal ancora do aplicativo Meta para verificar assinatura/challenge.
+          Nao seleciona o negocio do evento: cada phone_number_id e WABA devem
+          corresponder ao canal registrado e comprovar a mesma assinatura.
+    get:
+      operationId: verifyWhatsAppWebhook
+      security: []
+      parameters:
+        - {name: hub.mode, in: query, required: true, schema: {type: string, enum: [subscribe]}}
+        - {name: hub.verify_token, in: query, required: true, schema: {type: string, maxLength: 2048}}
+        - {name: hub.challenge, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 512}}
+      responses:
+        '200':
+          description: Challenge verificado e devolvido exatamente como texto.
+          content:
+            text/plain:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: receiveWhatsAppWebhook
+      security: []
+      description: |
+        Sem sessao, Origin ou CSRF. Exige assinatura HMAC SHA-256 valida dos
+        bytes brutos antes de interpretar JSON. Limites: 1 MiB, 100 entradas,
+        100 alteracoes por entrada e 1000 eventos. Aceita somente o objeto
+        whatsapp_business_account e o campo messages.
+        Todos os canais do lote precisam comprovar a assinatura do aplicativo.
+        Canal desativado pode receber conciliacao de mensagens anteriores.
+        Persiste atomicamente todo o lote, eventos deduplicados, primeiro
+        recebimento autenticado e jobs antes do ACK. Falha de banco/auditoria
+        retorna erro para permitir reentrega; evidencia contraditoria retorna
+        conflito sem sobrescrever dados. Texto livre, perfis, mensagens de erro
+        brutas e tokens de resposta nao sao armazenados; somente hashes de tokens
+        e evidencia tipada minima. O ACK nao confirma nem cancela atendimento.
+      parameters:
+        - name: X-Hub-Signature-256
+          in: header
+          required: true
+          schema: {type: string, pattern: '^sha256=[a-fA-F0-9]{64}$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [object, entry]
+              properties:
+                object: {type: string, enum: [whatsapp_business_account]}
+                entry: {type: array, minItems: 1, maxItems: 100, items: {type: object}}
+      responses:
+        '200':
+          description: Lote persistido; reentregas preservam primeiro recebimento.
+          content:
+            text/plain:
+              schema: {type: string, const: EVENT_RECEIVED}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/reminder-settings:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getReminderSettings
+      description: Responsavel ou organizadora vinculada pode consultar a configuracao.
+      responses:
+        '200':
+          description: Configuracao explicita de lembretes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderSettings'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putReminderSettings
+      description: |
+        Somente a responsavel pode alterar ativacao, antecedencia e modelo.
+        expected_version obrigatorio: zero na primeira configuracao, atual nas
+        posteriores. Sem antecedencia padrao. Ativacao exige canal/modelo UTILITY
+        de lembrete elegiveis no snapshot local; desativacao funciona offline.
+        Avalia reservas futuras por outbox transacional. Criacao/reavaliacao
+        posterior ao horario planejado fica skipped, sem envio tardio. Um job
+        planejado a tempo pode ser processado atrasado, mas nunca apos o inicio.
+        Mudar configuracao nao duplica uma tentativa existente da mesma revisao.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, lead_minutes, template_id, expected_version]
+              properties:
+                enabled: {type: boolean}
+                lead_minutes: {type: integer, minimum: 1, maximum: 2147483647}
+                template_id: {$ref: '#/components/schemas/ID'}
+                confirmation_enabled: {type: boolean, default: false, description: Liga a confirmacao automatica (independe do lembrete).}
+                confirmation_template_id: {type: string, description: Obrigatorio quando confirmation_enabled; modelo UTILITY de lembrete.}
+                expected_version: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Configuracao e reavaliacao persistidas; nao significa envio.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReminderSettings'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/reactivation-rule:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getReactivationRule
+      responses:
+        '200':
+          description: Regra explicitamente configurada, sem dias/modelo presumidos.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReactivationRule'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: putReactivationRule
+      description: |
+        Responsavel ou organizadora vinculada configura ativacao, modelo e dias
+        inteiros positivos. expected_version obrigatorio: zero na primeira
+        configuracao, versao atual nas posteriores. Ativacao exige canal/modelo
+        de campanha elegiveis no snapshot local; desativacao funciona offline.
+        Configuracao/auditoria/scanner sao transacionais. Alteracoes nao reiniciam
+        ciclos aceitos. Novos trabalhos preservam a autorizadora/revisao atuais.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, inactive_days, template_id, expected_version]
+              properties:
+                enabled: {type: boolean}
+                inactive_days: {type: integer, minimum: 1, maximum: 2147483647}
+                template_id: {$ref: '#/components/schemas/ID'}
+                expected_version: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Regra atualizada; nao representa envio nem entrega.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReactivationRule'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/campaigns/preview:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    post:
+      operationId: previewCampaign
+      description: |
+        Contagem atual, sem reservar envios. Publico explicito ou segmento,
+        sempre intersectado pelos filtros de CRM. Cada cliente recebe no maximo
+        um motivo, na ordem destino, consentimento, reconciliacao e frequencia.
+        Modelo/canal devem estar elegiveis no snapshot local; o despacho deve
+        revalidar canal, modelo, autorizacao, filtros e elegibilidade atuais.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CampaignPreviewInput'}
+      responses:
+        '200':
+          description: Estimativa atual; nao garante envio ou entrega futura.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CampaignPreview'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/campaigns:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listCampaigns
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Campanhas do negocio, por ID ascendente.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Campaign'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createCampaign
+      description: |
+        Materializa IDs das clientes que correspondem aos filtros neste momento,
+        preserva a selecao original e agenda o scanner no mesmo commit de auditoria
+        e idempotencia. send_at deve ser estritamente futuro e representavel em
+        microssegundos. Zero correspondencias resulta em 422 empty_audience;
+        publico existente com zero elegiveis atualmente pode ser agendado.
+        Novas clientes nao entram posteriormente no publico materializado.
+        Replay de sucesso permanece valido depois de send_at; IDs de clientes
+        sao ordenados/deduplicados e o instante e canonicalizado em UTC.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CampaignInput'}
+      responses:
+        '201':
+          description: Campanha agendada, nao enviada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/campaigns/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    get:
+      operationId: getCampaign
+      responses:
+        '200':
+          description: Selecao original, modelo, autorizadora e estado da campanha.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/campaigns/{id}/cancel:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    post:
+      operationId: cancelCampaign
+      description: |
+        Cancela campanha scheduled/running com expected_version atual. Interrompe
+        selecoes ainda sem mensagem e solicita cancelamento do scanner; nao apaga
+        mensagens, tentativas incertas nem resultados ja conhecidos. A entrega
+        aceita pelo provedor nao pode ser desfeita. Replay e byte-identico.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionCommand'}
+      responses:
+        '200':
+          description: Campanha cancelada; resultados de mensagens preservados.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Campaign'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients/{id}/consents:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - name: id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/ID'}
+    get:
+      operationId: getClientPermissions
+      description: |
+        Dois estados explicitos, campaign e reminder, exclusivamente para a
+        versao/destino atual. Mudanca, remocao ou retorno a um telefone anterior
+        exige novo consentimento. Formatar o mesmo E.164 nao troca a versao.
+      responses:
+        '200':
+          description: Permissoes atuais; not_granted nunca equivale a autorizacao.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientPermissions'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: recordClientConsent
+      description: |
+        Concessao ou retirada explicita, versionada e auditada sob o mesmo gate
+        usado para alteracao de destino e despacho. Data de origem nao pode ser
+        futura. A ultima operacao registrada determina a projecao; nao altera
+        eventos anteriores nem autoriza outra finalidade/destino.
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ConsentInput'}
+      responses:
+        '201':
+          description: Evento append-only e projecao persistidos no mesmo commit.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConsentEvent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients/{id}/consent-history:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - name: id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/ID'}
+    get:
+      operationId: getClientConsentHistory
+      description: |
+        Historico completo de ambas as finalidades e destinos anteriores, em
+        ordem decrescente de recorded_at e ID. occurred_at e a data declarada
+        da autorizacao/retirada, nao a ordenacao do registro. Cursor restrito
+        ao mesmo negocio e cliente final.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Eventos imutaveis com origem, datas, ator e destino.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/ConsentEvent'}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/messages:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listCommunicationMessages
+      description: |
+        Historico de mensagens logicas do negocio, restrito a vinculo operacional
+        atual de responsavel/organizadora; administradora nao tem acesso implicito.
+        Filtros opcionais sao combinados por AND. IDs validos mas inexistentes
+        no negocio retornam 404, nao uma lista vazia. Ordena created_at e ID
+        decrescentes; cursor precisa pertencer ao mesmo negocio e filtros atuais.
+        Parametros desconhecidos, repetidos, vazios ou invalidos sao rejeitados.
+        Uma mensagem nao se duplica quando outra tentativa ou evidencia chega.
+        submitted significa aceite, nao entrega; unknown aguarda conciliacao.
+        Destino/modelo da ultima tentativa sao snapshots imutaveis. Sem tentativa,
+        destination_source=current_client identifica o destino atual, nao prova
+        envio; template_source=campaign identifica o modelo capturado pela campanha,
+        ou current_configuration a configuracao atual de uma automacao.
+        job_status/job_reason/next_run_at mostram trabalho pendente ou esgotado,
+        separadamente do resultado conhecido. campaign_status preserva a visibilidade
+        de cancelamento mesmo antes do despacho registrar a exclusao.
+        Nao expoe segredos, tokens, hashes, correlacao opaca, identidade do destinatario
+        no provedor, texto livre ou erros brutos.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - {name: client_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+        - {name: campaign_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+        - {name: appointment_id, in: query, schema: {$ref: '#/components/schemas/ID'}}
+      responses:
+        '200':
+          description: Mensagens, exclusoes e resultados conhecidos com alertas explicitos.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CommunicationMessage'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/messages/{id}/attempts:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: listCommunicationAttempts
+      description: |
+        Tentativas da mensagem logica, ordenadas por prepared_at e ID decrescentes.
+        Cursor restrito ao mesmo negocio/mensagem. Mensagem inexistente ou de outro
+        negocio retorna 404; mensagem excluida sem tentativa retorna items=[].
+        Somente limit e cursor sao aceitos, uma vez e nao vazios.
+        acceptance_known e delivery_confirmed sao provas distintas. failed pode
+        ter aceite conhecido sem entrega, enquanto rejected e rejeicao preaceite.
+        safe_to_retry nao e permissao de reenvio manual: o worker ainda exige prazo,
+        limite de tentativas e todas as validacoes atuais.
+        Avisos de identidade nao verificada e evidencia contraditoria nao apagam
+        prova positiva; unknown nunca vira sucesso por passagem de tempo.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200':
+          description: Snapshots de tentativas com tempos UTC e evidencia conhecida.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CommunicationAttempt'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/whatsapp-channel:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getWhatsAppChannel
+      description: |
+        Identidade, ativacao e problemas dos modelos do negocio autorizado.
+        O provisionamento e a sincronizacao sao comandos administrativos assistidos,
+        nao onboarding publico. synced_at identifica o snapshot local; o despacho
+        deve verificar novamente o provedor. Nao retorna segredos nem referencias.
+      responses:
+        '200':
+          description: Identidade verificada no ultimo snapshot de configuracao.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WhatsAppChannel'}
+        '409':
+          description: Canal nao configurado, code whatsapp_not_configured.
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/message-templates:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listMessageTemplates
+      description: |
+        Somente modelos explicitamente revisados, aprovados e associados a
+        finalidade solicitada. Canal inativo preserva a selecao aprovada, mas
+        eligible=false e blocked_reason explicam o bloqueio de envio.
+      parameters:
+        - name: purpose
+          in: query
+          required: true
+          schema: {type: string, enum: [campaign, reminder]}
+      responses:
+        '200':
+          description: Modelos sem conteudo completo, segredos ou dados clinicos.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/WhatsAppTemplate'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/indicators:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getOperationalIndicators
+      description: |
+        Periodo de datas locais [from,to), convertido pelo fuso IANA do negocio.
+        Conta o estado ATUAL dos agendamentos cujo inicio esta no periodo, nao
+        os que apenas continuam nele. Consumo agrupado por ID de servico usa
+        somente inicio/ocorrencia concluida nesse mesmo periodo, nunca a data do
+        clique. O rotulo do servico vem do catalogo atual, inclusive desativado;
+        os snapshots do historico permanecem inalterados. Uma unica consulta
+        garante o mesmo snapshot para estados e consumo. Nao agrega negocios.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: {type: string, format: date}
+        - name: to
+          in: query
+          required: true
+          schema: {type: string, format: date}
+      responses:
+        '200':
+          description: Contagens explicitas, inclusive zeros e lista vazia de consumo.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Indicators'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients/{id}/relationship:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getClientRelationship
+      description: Ultima visita por inicio concluido e appointment_id descendentes, nao pelo clique de conclusao.
+      responses:
+        '200':
+          description: Sem consumo concluido, has_completed_attendance=false e as duas referencias de ultima visita sao null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_id, timezone, has_completed_attendance, last_visit, last_appointment_id, completed_count, first_visit, top_service_name]
+                properties:
+                  client_id: {$ref: '#/components/schemas/ID'}
+                  timezone: {type: string}
+                  has_completed_attendance: {type: boolean}
+                  last_visit: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+                  last_appointment_id: {oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]}
+                  completed_count: {type: integer, minimum: 0, description: Atendimentos concluidos da cliente neste negocio.}
+                  first_visit: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+                  top_service_name:
+                    oneOf: [{type: string}, {type: 'null'}]
+                    description: Servico concluido mais vezes (nome atual do catalogo); desempate pelo mais recente.
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/client-segments:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listClientSegment
+      description: |
+        Filtros combinam por intersecao. inactive_days usa dias decorridos de 24
+        horas desde o inicio do ultimo atendimento concluido, inclusive na
+        fronteira, e sempre exclui quem nao tem consumo. history=none identifica
+        esse publico separadamente. service_id considera qualquer consumo
+        concluido desse servico, inclusive servico desativado. as_of identifica
+        o relogio do servidor usado nesta pagina. Ordem por ID ascendente.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - name: service_id
+          in: query
+          schema: {$ref: '#/components/schemas/ID'}
+        - name: inactive_days
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 2147483647}
+        - name: history
+          in: query
+          schema: {type: string, enum: [all, completed, none], default: all}
+      responses:
+        '200':
+          description: Clientes e resumo de consumo do negocio, sem presumir elegibilidade de envio.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [timezone, as_of, items]
+                properties:
+                  timezone: {type: string}
+                  as_of: {$ref: '#/components/schemas/Instant'}
+                  items: {type: array, items: {$ref: '#/components/schemas/SegmentClient'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients/{id}/history:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getClientConsumptionHistory
+      description: |
+        Somente atendimentos concluidos, por occurred_at e appointment_id
+        descendentes, nunca pela hora do clique de conclusao. Preserva snapshots.
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Historico concluido com fuso e lista vazia explicita quando nao ha consumo.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [timezone, items]
+                properties:
+                  timezone: {type: string}
+                  items: {type: array, items: {$ref: '#/components/schemas/Consumption'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}/history:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getAppointmentChangeHistory
+      description: Alteracoes registradas, por occurred_at/ID descendentes, limitadas ao agendamento e negocio autorizados.
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Eventos com origem, ator quando disponivel e versoes; sem credenciais ou payloads internos.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AppointmentEvent'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listDayAgenda
+      description: |
+        Todos os estados que intersectam o dia local, inclusive continuacoes
+        iniciadas no dia anterior. Ordem cronologica por start e ID ascendentes.
+        Intervalos semiabertos excluem reservas terminadas exatamente no inicio
+        do dia e iniciadas exatamente no dia seguinte. Datas inexistentes no
+        fuso retornam lista vazia. O filtro admite profissionais inativas com
+        historico preservado. Cursor de outro dia/filtro e rejeitado.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - name: date
+          in: query
+          required: true
+          schema: {type: string, format: date}
+        - name: professional_id
+          in: query
+          schema: {$ref: '#/components/schemas/ID'}
+      responses:
+        '200':
+          description: Agenda, identificacoes historicas, estados e fuso ativo.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, timezone, items]
+                properties:
+                  date: {type: string, format: date}
+                  timezone: {type: string}
+                  items: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createAppointment
+      description: |
+        Reserva uma cliente, profissional e servico ativos, revalidando expediente,
+        bloqueios e reservas sob locks ordenados. start usa o offset real do fuso
+        do negocio; horas inexistentes ou offsets incorretos sao rejeitados.
+        Guarda snapshots dos nomes e da duracao. Repetir a chave e o comando
+        canonico retorna a mesma resposta sem repetir efeitos ou auditoria.
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppointmentInput'}
+      responses:
+        '201':
+          description: Agendamento criado ou resposta original reproduzida.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}/outcomes:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    post:
+      operationId: recordAppointmentOutcome
+      description: |
+        scheduled permite confirmed/canceled/completed/no_show; confirmed permite
+        canceled/completed/no_show. Conclusao e falta exigem inicio estritamente
+        anterior ao relogio do servidor, revalidado apos adquirir os locks.
+        Estados terminais nao reabrem. Incrementa version, nunca schedule_revision.
+        Conclusao grava consumo imutavel unico com a data de ocorrencia do inicio,
+        sob o gate da cliente; cancelamento/falta nao geram consumo. Cancelar
+        libera apenas a reserva, sem apagar bloqueios independentes.
+        Repetir a mesma chave e comando reproduz a resposta original.
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OutcomeInput'}
+      responses:
+        '200':
+          description: Resultado e auditoria persistidos atomicamente.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getAppointment
+      responses:
+        '200':
+          description: Agendamento atual, inclusive estados terminais, para consulta e revisao de versao.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appointment'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: updateAppointment
+      description: |
+        Edita apenas agendamentos scheduled/confirmed com expected_version atual.
+        Mudancas de cliente, profissional, servico ou inicio incrementam
+        schedule_revision e restauram scheduled. Sem mudanca operacional,
+        status/revisao sao preservados; version ainda e incrementada.
+        Referencias inalteradas preservam snapshots, inclusive a duracao.
+        Chaves sao escopadas por conta/negocio/operacao; um mesmo ID/chave com
+        payload diferente gera idempotency_conflict. Campos ausentes ou invalidos
+        usam field_errors; concorrencia exige revisao, sem sobrescrita silenciosa.
+      parameters:
+        - {$ref: '#/components/parameters/Origin'}
+        - {$ref: '#/components/parameters/CSRFToken'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppointmentUpdate'}
+      responses:
+        '200':
+          description: Agendamento atualizado ou resposta original reproduzida.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/availability:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getAvailableIntervals
+      description: |
+        Consulta informativa; a reserva sempre revalida no commit. Retorna janelas
+        continuas que comportam a duracao integral do servico ativo. Um inicio
+        pode ser escolhido entre start e latest_start, inclusive, no dia local
+        pedido. end limita a janela livre consultada e pode ultrapassar meia-noite;
+        nao e o fim de todo agendamento escolhido. Horarios UTC distinguem as duas
+        ocorrencias de uma hora repetida. Datas locais inexistentes retornam lista
+        vazia; horas inexistentes nunca sao inventadas. Bloqueios independentes e
+        reservas agendadas/confirmadas sao descontados.
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: {type: string, format: date}
+        - name: professional_id
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/ID'}
+        - name: service_id
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/ID'}
+        - name: exclude_appointment_id
+          in: query
+          description: Ao editar, desconta a propria reserva e usa a duracao snapshot se o servico nao mudou; ID do mesmo negocio.
+          schema: {$ref: '#/components/schemas/ID'}
+      responses:
+        '200':
+          description: Disponibilidade e fuso do negocio; lista vazia e um resultado valido.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Availability'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/blocks:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listUnavailabilityBlocks
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - name: professional_id
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/ID'}
+      responses:
+        '200':
+          description: Bloqueios independentes da profissional, paginados por ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/UnavailabilityBlock'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createUnavailabilityBlock
+      description: |
+        Cria intervalo absoluto semiaberto. Reservas agendadas ou confirmadas
+        sobrepostas causam availability_conflict com seus IDs e horarios.
+        Bloqueios podem se sobrepor independentemente, inclusive fora do expediente.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [professional_id, start, end]
+              properties:
+                professional_id: {$ref: '#/components/schemas/ID'}
+                start: {$ref: '#/components/schemas/Instant'}
+                end: {$ref: '#/components/schemas/Instant'}
+      responses:
+        '201':
+          description: Bloqueio criado e auditado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UnavailabilityBlock'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/blocks/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getUnavailabilityBlock
+      responses:
+        '200':
+          description: Bloqueio atual para consulta ou revisao apos conflito de versao.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UnavailabilityBlock'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: updateUnavailabilityBlock
+      description: Altera os limites atomicamente, preservando a profissional e rejeitando reservas conflitantes.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version, start, end]
+              properties:
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+                start: {$ref: '#/components/schemas/Instant'}
+                end: {$ref: '#/components/schemas/Instant'}
+      responses:
+        '200':
+          description: Bloqueio atualizado e auditado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UnavailabilityBlock'}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      operationId: deleteUnavailabilityBlock
+      description: Remove apenas o bloqueio identificado, sem modificar reservas ou bloqueios independentes.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionCommand'}
+      responses:
+        '204': {description: Bloqueio removido e operacao auditada.}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/professionals/{id}/working-intervals:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    get:
+      operationId: getWeeklyWorkingIntervals
+      responses:
+        '200':
+          description: Semana local da profissional; intervalos adjacentes podem formar disponibilidade continua.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WeeklyAvailability'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: replaceWeeklyWorkingIntervals
+      description: |
+        Substitui a semana completa no fuso IANA do negocio. O controle de versao
+        compartilha a versao da profissional. Lista vazia remove a disponibilidade.
+        Intervalos sobrepostos sao invalidos. Reservas agendadas ou confirmadas
+        devem permanecer integralmente cobertas; caso contrario nenhuma alteracao
+        e feita e availability_conflict identifica as reservas em conflicts.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version, intervals]
+              properties:
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+                intervals: {type: array, items: {$ref: '#/components/schemas/WorkingInterval'}}
+      responses:
+        '200':
+          description: Semana atualizada e auditada atomicamente.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WeeklyAvailability'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listClients
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - name: q
+          in: query
+          schema: {type: string, maxLength: 160}
+          description: Busca parcial por nome ou digitos do telefone, restrita ao negocio. Curingas sao literais.
+      responses:
+        '200':
+          description: Clientes encontrados, com a ultima visita concluida (inicio realizado) ou null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ClientListItem'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createClient
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                phone: {$ref: '#/components/schemas/PhoneInput'}
+      responses:
+        '201':
+          description: Cliente criado sem login; telefone e opcional para agendamento manual.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Client'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/clients/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    get:
+      operationId: getClient
+      responses:
+        '200':
+          description: Cadastro atual da cliente.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Client'}
+        default: {$ref: '#/components/responses/Problem'}
+    patch:
+      operationId: updateClient
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              anyOf: [{required: [name]}, {required: [phone]}]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                phone: {$ref: '#/components/schemas/PhoneInput'}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Cadastro atualizado; mudanca real de destino incrementa destination_version, inclusive ao retornar a um numero anterior.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Client'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/services:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listServices
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/IncludeInactive'}]
+      responses:
+        '200':
+          description: Servicos do negocio, ativos por padrao.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Service'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createService
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, duration_minutes]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                duration_minutes: {$ref: '#/components/schemas/DurationMinutes'}
+                price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+                deposit_percent:
+                  oneOf: [{$ref: '#/components/schemas/DepositPercent'}, {type: 'null'}]
+                  description: Exige price_cents.
+                buffer_minutes: {$ref: '#/components/schemas/BufferMinutes'}
+      responses:
+        '201':
+          description: Servico criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Service'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/services/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    patch:
+      operationId: updateService
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              anyOf: [{required: [name]}, {required: [duration_minutes]}, {required: [active]}, {required: [price_cents]}, {required: [deposit_percent]}, {required: [buffer_minutes]}]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                duration_minutes: {$ref: '#/components/schemas/DurationMinutes'}
+                price_cents:
+                  oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]
+                  description: null remove o preco (e o sinal). Ausente nao altera.
+                deposit_percent:
+                  oneOf: [{$ref: '#/components/schemas/DepositPercent'}, {type: 'null'}]
+                  description: null remove o sinal. Ausente nao altera.
+                buffer_minutes: {$ref: '#/components/schemas/BufferMinutes'}
+                active: {type: boolean}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Catalogo atualizado. Nao altera snapshots de reservas ou consumo.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Service'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/professionals:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listProfessionals
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/IncludeInactive'}]
+      responses:
+        '200':
+          description: Profissionais do negocio; registros inativos sao omitidos por padrao.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Professional'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createProfessional
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                account_id:
+                  allOf: [{$ref: '#/components/schemas/ID'}]
+                  description: Identificacao opcional de uma responsavel vinculada ao mesmo negocio. Nao cria login.
+      responses:
+        '201':
+          description: Profissional criado sem conta adicional.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Professional'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/professionals/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    patch:
+      operationId: updateProfessional
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              anyOf: [{required: [name]}, {required: [active]}, {required: [service_ids]}]
+              properties:
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+                name: {type: string, minLength: 1, maxLength: 160}
+                active: {type: boolean}
+                service_ids:
+                  description: Servicos que ela faz; lista vazia significa todos.
+                  type: array
+                  maxItems: 200
+                  uniqueItems: true
+                  items: {$ref: '#/components/schemas/ID'}
+      responses:
+        '200':
+          description: Cadastro atualizado; desativacao conserva o registro e suas referencias.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Professional'}
+        default: {$ref: '#/components/responses/Problem'}
+  /auth/config:
+    get:
+      operationId: getAuthConfig
+      security: []
+      description: Como o navegador deve autenticar. supabase - login, cadastro e senhas no Supabase Auth; password - login local (desenvolvimento e testes).
+      responses:
+        '200':
+          description: Configuracao publica de autenticacao.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [provider]
+                properties:
+                  provider: {type: string, enum: [supabase, password]}
+                  url: {type: string, format: uri, description: URL do projeto Supabase.}
+                  publishable_key: {type: string, description: Chave publicavel do Supabase (nao e segredo).}
+  /auth/supabase:
+    post:
+      operationId: createSupabaseSession
+      security: []
+      description: |
+        Troca o access token do Supabase Auth pela sessao do app (cookie + CSRF). A conta e encontrada pelo usuario
+        do Supabase; senao vinculada pelo e-mail confirmado; senao criada pelo cadastro gravado em user_metadata.signup.
+        401 token invalido ou conta desativada; 403 account_not_found ou email_not_confirmed. 404 quando o Supabase esta desligado.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [access_token]
+              properties:
+                access_token: {type: string, maxLength: 16384}
+      responses:
+        '204':
+          description: Sessao aberta; o cookie segue na resposta.
+          headers:
+            Set-Cookie: {schema: {type: string}}
+        default: {$ref: '#/components/responses/Problem'}
+  /hooks/supabase/email:
+    post:
+      operationId: supabaseSendEmailHook
+      security: []
+      description: |
+        Send Email Hook do Supabase Auth. Chamado pelo Supabase (nao pelo navegador), assinado no padrao
+        Standard Webhooks (webhook-id, webhook-timestamp, webhook-signature). Monta o e-mail de acesso
+        em portugues e envia pelo Resend. 404 quando o hook nao esta configurado.
+      parameters:
+        - {name: webhook-id, in: header, required: true, schema: {type: string}}
+        - {name: webhook-timestamp, in: header, required: true, schema: {type: string}}
+        - {name: webhook-signature, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user, email_data]
+              properties:
+                user: {type: object}
+                email_data: {type: object}
+      responses:
+        '200':
+          description: E-mail entregue ao Resend.
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {description: Assinatura invalida ou fora do prazo.}
+        '500': {description: O Resend nao aceitou o envio.}
+  /sessions:
+    post:
+      operationId: createSession
+      security: []
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [login, password]
+              properties:
+                login: {type: string}
+                password: {type: string}
+      responses:
+        '204':
+          description: Cookie emitido. Consulte /me para obter identidade e token CSRF.
+        default: {$ref: '#/components/responses/Problem'}
+  /me:
+    get:
+      operationId: identifySession
+      responses:
+        '200':
+          description: Sessao atual, inclusive quando exige troca inicial de senha.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Problem'}
+  /me/password:
+    post:
+      operationId: changePassword
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: {type: string}
+                new_password:
+                  type: string
+                  minLength: 12
+                  description: Minimo de 12 caracteres e maximo de 1024 bytes UTF-8. Deve diferir da senha atual.
+      responses:
+        '204':
+          description: Senha alterada e sessoes anteriores invalidadas. Cookie removido; novo login obrigatorio.
+        default: {$ref: '#/components/responses/Problem'}
+  /sessions/current:
+    delete:
+      operationId: revokeSession
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      responses:
+        '204': {description: Sessao revogada e cookie removido.}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}/deposit:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    post:
+      operationId: setAppointmentDeposit
+      description: Registra (ou desfaz) manualmente o pagamento do sinal. Nao move dinheiro. Incrementa version.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paid, expected_version]
+              properties:
+                paid: {type: boolean}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Agendamento atualizado. 409 no_deposit sem sinal; 409 appointment_state_conflict se ja estiver no estado pedido.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Appointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/booking-link:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getBookingLink
+      responses:
+        '200':
+          description: Configuracao do link publico de agendamento.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingLink'}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      operationId: setBookingLink
+      description: Somente a responsavel. regenerate=true troca o endereco e invalida o anterior.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+                regenerate: {type: boolean}
+                cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+      responses:
+        '200':
+          description: Configuracao salva.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingLink'}
+        default: {$ref: '#/components/responses/Problem'}
+  /overview:
+    get:
+      operationId: getOverview
+      description: Resumo do dia (no fuso de cada negocio) de todos os negocios com vinculo operacional ativo.
+      responses:
+        '200':
+          description: Visao geral.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [as_of, items]
+                properties:
+                  as_of: {$ref: '#/components/schemas/Instant'}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, timezone, active, version, roles, date, today, pending_requests, unconfirmed, inactive_clients, next]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        name: {type: string}
+                        timezone: {type: string}
+                        active: {type: boolean}
+                        version: {$ref: '#/components/schemas/ExpectedVersion'}
+                        roles: {type: array, items: {type: string, enum: [owner, organizer]}}
+                        date: {type: string, format: date}
+                        today:
+                          type: object
+                          additionalProperties: false
+                          required: [scheduled, confirmed, completed, canceled, no_show]
+                          properties:
+                            scheduled: {type: integer, minimum: 0}
+                            confirmed: {type: integer, minimum: 0}
+                            completed: {type: integer, minimum: 0}
+                            canceled: {type: integer, minimum: 0}
+                            no_show: {type: integer, minimum: 0}
+                        pending_requests: {type: integer, minimum: 0, description: Pedidos futuros pelo link ainda agendados.}
+                        unconfirmed: {type: integer, minimum: 0}
+                        inactive_clients: {type: integer, minimum: 0, description: Clientes com ultima visita ha 60 dias ou mais.}
+                        next:
+                          oneOf:
+                            - type: 'null'
+                            - type: object
+                              additionalProperties: false
+                              required: [id, start, client_name, service_name]
+                              properties:
+                                id: {$ref: '#/components/schemas/ID'}
+                                start: {$ref: '#/components/schemas/Instant'}
+                                client_name: {type: string}
+                                service_name: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/leads:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listLeads
+      description: Funil de prospeccao em quatro colunas (contact, interested, booked, lost), ate 100 leads por coluna. q busca por nome ou telefone.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 160}}
+      responses:
+        '200':
+          description: Colunas do funil, sempre nas quatro etapas e nesta ordem.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [columns]
+                properties:
+                  columns:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [stage, total, items]
+                      properties:
+                        stage: {$ref: '#/components/schemas/LeadStage'}
+                        total: {type: integer, minimum: 0}
+                        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Lead'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createLead
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, source]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                phone: {type: string, description: Formato internacional (+55...).}
+                source: {$ref: '#/components/schemas/LeadSource'}
+                stage: {type: string, enum: [contact, interested]}
+                next_step: {type: string, maxLength: 200}
+                next_step_on: {type: string, format: date}
+                notes: {type: string, maxLength: 2000}
+      responses:
+        '201':
+          description: Lead criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lead'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/leads/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    patch:
+      operationId: updateLead
+      description: Altera so os campos enviados. A etapa booked so e alcancada por conversao; lead convertido nao muda de etapa (409 lead_state_conflict). next_step_on vazio limpa a data.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                phone: {type: string}
+                source: {$ref: '#/components/schemas/LeadSource'}
+                stage: {type: string, enum: [contact, interested, lost]}
+                next_step: {type: string, maxLength: 200}
+                next_step_on: {oneOf: [{type: string, format: date}, {type: string, maxLength: 0}]}
+                notes: {type: string, maxLength: 2000}
+                lost_reason: {type: string, maxLength: 200}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Lead atualizado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lead'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/leads/{id}/convert:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {$ref: '#/components/parameters/ResourceID'}
+    post:
+      operationId: convertLead
+      description: Vincula o lead a client_id, ou a cliente do negocio com o mesmo telefone, ou cria uma cliente nova. O lead passa para booked.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                client_id: {$ref: '#/components/schemas/ID'}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Lead convertido.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [lead, client, client_created]
+                properties:
+                  lead: {$ref: '#/components/schemas/Lead'}
+                  client: {$ref: '#/components/schemas/Client'}
+                  client_created: {type: boolean}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/organizer-results:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getOrganizerResults
+      description: Resultado do mes (no fuso do negocio) de cada organizadora. A responsavel ve todas; a organizadora, so o proprio.
+      parameters:
+        - {$ref: '#/components/parameters/Month'}
+      responses:
+        '200':
+          description: Resultados por organizadora.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [month, timezone, can_edit_terms, items, generated_at]
+                properties:
+                  month: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+                  timezone: {type: string}
+                  can_edit_terms: {type: boolean}
+                  generated_at: {$ref: '#/components/schemas/Instant'}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [account_id, account_name, terms, metrics]
+                      properties:
+                        account_id: {$ref: '#/components/schemas/ID'}
+                        account_name: {type: string}
+                        terms: {$ref: '#/components/schemas/OrganizerTerms'}
+                        metrics: {$ref: '#/components/schemas/OrganizerMetrics'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/organizer-terms/{account_id}:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {name: account_id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    put:
+      operationId: setOrganizerTerms
+      description: Somente a responsavel, para uma organizadora ativa do negocio. expected_version 0 cria os termos.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [monthly_fee_cents, commission_bps, expected_version]
+              properties:
+                monthly_fee_cents: {$ref: '#/components/schemas/PriceCents'}
+                commission_bps: {type: integer, minimum: 0, maximum: 10000}
+                expected_version: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Termos gravados.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganizerTerms'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/closures:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listClosures
+      description: Feriados e folgas do negocio inteiro que ainda nao terminaram.
+      responses:
+        '200':
+          description: Fechamentos futuros.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Closure'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createClosure
+      description: Fecha a agenda de toda a equipe no periodo (ate 92 dias). 409 availability_conflict se houver atendimentos ativos.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [start, end]
+              properties:
+                start: {$ref: '#/components/schemas/Instant'}
+                end: {$ref: '#/components/schemas/Instant'}
+                reason: {type: string, maxLength: 120}
+      responses:
+        '201':
+          description: Fechamento criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Closure'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/closures/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    delete:
+      operationId: deleteClosure
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '204': {description: Fechamento removido.}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointment-series:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    post:
+      operationId: createAppointmentSeries
+      description: |
+        Cria um agendamento repetido a cada 1, 2 ou 4 semanas no mesmo horario local.
+        A primeira ocorrencia precisa caber; as seguintes que estiverem ocupadas ou fora do expediente sao puladas e listadas.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client_id, professional_id, service_id, start, every_weeks, count]
+              properties:
+                client_id: {$ref: '#/components/schemas/ID'}
+                professional_id: {$ref: '#/components/schemas/ID'}
+                service_id: {$ref: '#/components/schemas/ID'}
+                start: {$ref: '#/components/schemas/Instant'}
+                every_weeks: {type: integer, enum: [1, 2, 4]}
+                count: {type: integer, minimum: 2, maximum: 12}
+      responses:
+        '201':
+          description: Recorrencia criada.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [series_id, created, skipped]
+                properties:
+                  series_id: {$ref: '#/components/schemas/ID'}
+                  created: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+                  skipped:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [start, reason]
+                      properties:
+                        start: {$ref: '#/components/schemas/Instant'}
+                        reason: {type: string, enum: [occupied, unavailable]}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}/cancel-following:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    post:
+      operationId: cancelFollowingAppointments
+      description: Cancela este e os proximos agendamentos ativos da mesma recorrencia. 409 se nao fizer parte de uma.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Agendamentos cancelados.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [canceled]
+                properties:
+                  canceled: {type: array, items: {$ref: '#/components/schemas/Appointment'}}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/appointments/{id}/client-link:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    post:
+      operationId: getClientLink
+      description: Devolve (criando na primeira vez) o link pessoal para a cliente ver, remarcar ou cancelar. So para agendamentos ativos.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      responses:
+        '200':
+          description: Link pessoal.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [token, cutoff_hours]
+                properties:
+                  token: {$ref: '#/components/schemas/ManageToken'}
+                  cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/professionals/{id}/commission:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    put:
+      operationId: setProfessionalCommission
+      description: Somente a responsavel.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [commission_bps, expected_version]
+              properties:
+                commission_bps: {type: integer, minimum: 0, maximum: 10000}
+                expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+      responses:
+        '200':
+          description: Comissao gravada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Professional'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/professional-results:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getProfessionalResults
+      description: Somente a responsavel. Atendimentos realizados, receita e comissao de cada profissional no mes.
+      parameters:
+        - {$ref: '#/components/parameters/Month'}
+      responses:
+        '200':
+          description: Resultado por profissional.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [month, items, totals]
+                properties:
+                  month: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+                  items: {type: array, items: {$ref: '#/components/schemas/ProfessionalResult'}}
+                  totals: {$ref: '#/components/schemas/ProfessionalTotals'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/organizer-results/{account_id}/report:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {name: account_id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    get:
+      operationId: getOrganizerReport
+      description: Relatorio mensal de uma organizadora com os atendimentos atribuidos a ela. A organizadora so ve o proprio.
+      parameters:
+        - {$ref: '#/components/parameters/Month'}
+      responses:
+        '200':
+          description: Relatorio.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [month, timezone, can_edit_terms, generated_at, business_name, organizer, appointments]
+                properties:
+                  month: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+                  timezone: {type: string}
+                  can_edit_terms: {type: boolean}
+                  generated_at: {$ref: '#/components/schemas/Instant'}
+                  business_name: {type: string}
+                  organizer:
+                    type: object
+                    additionalProperties: false
+                    required: [account_id, account_name, terms, metrics]
+                    properties:
+                      account_id: {$ref: '#/components/schemas/ID'}
+                      account_name: {type: string}
+                      terms: {$ref: '#/components/schemas/OrganizerTerms'}
+                      metrics: {$ref: '#/components/schemas/OrganizerMetrics'}
+                  appointments:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, start, client_name, service_name, professional_name, status, price_cents, reason]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        start: {$ref: '#/components/schemas/Instant'}
+                        client_name: {type: string}
+                        service_name: {type: string}
+                        professional_name: {type: string}
+                        status: {type: string, enum: [scheduled, confirmed, canceled, completed, no_show]}
+                        price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+                        reason: {type: string, enum: [created, reactivation]}
+        default: {$ref: '#/components/responses/Problem'}
+  /client-errors:
+    post:
+      operationId: reportClientError
+      security: []
+      description: |
+        Erro do navegador para o log estruturado (New Relic). Sem sessao. Sempre 204, mesmo quando descartado
+        (origem diferente, limite por IP/total ou corpo invalido). Texto higienizado no servidor.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                kind: {type: string, enum: [error, unhandledrejection, render, chunk]}
+                name: {type: string, maxLength: 60}
+                message: {type: string, maxLength: 1000}
+                stack: {type: string, maxLength: 8000}
+                route: {type: string, maxLength: 300}
+                release: {type: string, maxLength: 64}
+                agent: {type: string, maxLength: 300}
+      responses:
+        '204': {description: Recebido ou descartado.}
+  /notifications:
+    get:
+      operationId: getNotifications
+      description: Pedidos pelo link aguardando confirmacao e remarcacoes/cancelamentos feitos pelas clientes, em todos os negocios da conta.
+      responses:
+        '200':
+          description: Avisos.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [pending, invitations, items, as_of]
+                properties:
+                  pending: {type: integer, minimum: 0}
+                  invitations: {type: integer, minimum: 0, description: Convites de organizadora aguardando resposta desta conta.}
+                  as_of: {$ref: '#/components/schemas/Instant'}
+                  items:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [kind, business_id, business_name, timezone, appointment_id, client_name, service_name, professional_name, start, at]
+                      properties:
+                        kind: {type: string, enum: [request, rescheduled, canceled, opening]}
+                        waiting: {type: integer, minimum: 1, description: 'Em opening, quantas pessoas da espera receberam o horario.'}
+                        business_id: {$ref: '#/components/schemas/ID'}
+                        business_name: {type: string}
+                        timezone: {type: string}
+                        appointment_id: {$ref: '#/components/schemas/ID'}
+                        client_name: {type: string}
+                        service_name: {type: string}
+                        professional_name: {type: string}
+                        start: {$ref: '#/components/schemas/Instant'}
+                        at: {$ref: '#/components/schemas/Instant'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/appointments/{token}:
+    parameters: [{$ref: '#/components/parameters/ManageToken'}]
+    get:
+      operationId: getClientAppointment
+      security: []
+      description: Sem sessao. O link pessoal enviado a cliente.
+      responses:
+        '200':
+          description: Agendamento da cliente.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientAppointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/appointments/{token}/availability:
+    parameters: [{$ref: '#/components/parameters/ManageToken'}]
+    get:
+      operationId: getClientAvailability
+      security: []
+      description: Horarios livres para remarcar, com a mesma profissional e o mesmo servico.
+      parameters:
+        - {name: date, in: query, required: true, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Intervalos livres.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Availability'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/appointments/{token}/cancel:
+    parameters: [{$ref: '#/components/parameters/ManageToken'}]
+    post:
+      operationId: cancelClientAppointment
+      security: []
+      description: 409 change_window_closed depois do prazo; 429 rate_limited por IP.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Cancelado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientAppointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/appointments/{token}/reschedule:
+    parameters: [{$ref: '#/components/parameters/ManageToken'}]
+    post:
+      operationId: rescheduleClientAppointment
+      security: []
+      description: Volta a aguardar confirmacao da equipe. 409 change_window_closed depois do prazo; 409 unavailable_time/appointment_conflict.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [start]
+              properties:
+                start: {$ref: '#/components/schemas/Instant'}
+      responses:
+        '200':
+          description: Remarcado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClientAppointment'}
+        default: {$ref: '#/components/responses/Problem'}
+  /my-results:
+    get:
+      operationId: getMyResults
+      description: Resultado do mes da propria conta em cada negocio em que organiza a agenda, com totais.
+      parameters:
+        - {$ref: '#/components/parameters/Month'}
+      responses:
+        '200':
+          description: Resultados por negocio.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [month, items, totals]
+                properties:
+                  month: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+                  totals: {$ref: '#/components/schemas/OrganizerMetrics'}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, timezone, active, version, roles, terms, metrics]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        name: {type: string}
+                        timezone: {type: string}
+                        active: {type: boolean}
+                        version: {$ref: '#/components/schemas/ExpectedVersion'}
+                        roles: {type: array, items: {type: string, enum: [owner, organizer]}}
+                        terms: {$ref: '#/components/schemas/OrganizerTerms'}
+                        metrics: {$ref: '#/components/schemas/OrganizerMetrics'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/booking/{slug}:
+    parameters: [{$ref: '#/components/parameters/BookingSlug'}]
+    get:
+      operationId: getPublicBooking
+      security: []
+      description: Sem sessao. Links desligados, inexistentes ou de negocios inativos respondem 404.
+      responses:
+        '200':
+          description: Negocio, servicos ativos e profissionais com expediente.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [name, timezone, lead_minutes, horizon_days, services, professionals]
+                properties:
+                  name: {type: string}
+                  timezone: {type: string}
+                  lead_minutes: {type: integer}
+                  horizon_days: {type: integer}
+                  services:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, duration_minutes, price_cents, deposit_cents]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        name: {type: string}
+                        duration_minutes: {$ref: '#/components/schemas/DurationMinutes'}
+                        price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+                        deposit_cents: {oneOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+                  professionals:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, weekdays, service_ids]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        name: {type: string}
+                        service_ids:
+                          description: Servicos que ela faz; vazio significa todos.
+                          type: array
+                          items: {$ref: '#/components/schemas/ID'}
+                        weekdays:
+                          description: Dias da semana padrão com expediente (0 = domingo), no relógio do negócio.
+                          type: array
+                          minItems: 1
+                          items: {type: integer, minimum: 0, maximum: 6}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/booking/{slug}/availability:
+    parameters: [{$ref: '#/components/parameters/BookingSlug'}]
+    get:
+      operationId: getPublicAvailability
+      security: []
+      description: Mesmo calculo da equipe, limitado pela antecedencia minima e pelo horizonte do link.
+      parameters:
+        - {name: date, in: query, required: true, schema: {type: string, format: date}}
+        - {name: professional_id, in: query, required: true, schema: {$ref: '#/components/schemas/ID'}}
+        - {name: service_id, in: query, required: true, schema: {$ref: '#/components/schemas/ID'}}
+      responses:
+        '200':
+          description: Intervalos livres.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Availability'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/booking/{slug}/requests:
+    parameters: [{$ref: '#/components/parameters/BookingSlug'}]
+    post:
+      operationId: createPublicBookingRequest
+      security: []
+      description: |
+        Cria um agendamento "scheduled" com source=public para a equipe confirmar ou cancelar.
+        Encontra a cliente pelo telefone (E.164) ou cria uma nova, sem registrar consentimento.
+        Limites: 429 rate_limited por IP na janela; 409 pending_limit com pedidos pendentes demais
+        para o mesmo telefone; 409 unavailable_time/appointment_conflict para horarios indisponiveis.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [service_id, professional_id, start, name, phone]
+              properties:
+                service_id: {$ref: '#/components/schemas/ID'}
+                professional_id: {$ref: '#/components/schemas/ID'}
+                start: {$ref: '#/components/schemas/Instant'}
+                name: {type: string, minLength: 1, maxLength: 160}
+                phone: {$ref: '#/components/schemas/PhoneInput'}
+      responses:
+        '201':
+          description: Pedido registrado.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, business_name, timezone, service_name, professional_name, start, end, status, price_cents, deposit_cents, manage_token, cutoff_hours]
+                properties:
+                  id: {$ref: '#/components/schemas/ID'}
+                  manage_token: {$ref: '#/components/schemas/ManageToken'}
+                  cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+                  business_name: {type: string}
+                  timezone: {type: string}
+                  service_name: {type: string}
+                  professional_name: {type: string}
+                  start: {$ref: '#/components/schemas/Instant'}
+                  end: {$ref: '#/components/schemas/Instant'}
+                  status: {type: string, enum: [scheduled]}
+                  price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+                  deposit_cents: {oneOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses:
+    get:
+      operationId: listWorkspaces
+      description: Somente negocios ativos com papeis atuais da conta; administracao nao concede acesso operacional. Os papeis orientam a interface, mas cada comando reautoriza no servidor.
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Negocios autorizados.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WorkspacePage'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/accounts:
+    get:
+      operationId: listAccounts
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Contas, sem hashes ou credenciais.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Account'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: provisionAccount
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccountInput'}
+      responses:
+        '201':
+          description: Conta criada; senha inicial exibida somente nesta resposta administrativa.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InitialCredential'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/accounts/{id}:
+    parameters: [{$ref: '#/components/parameters/ResourceID'}]
+    patch:
+      operationId: setAccountActive
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ActivationInput'}
+      responses:
+        '200':
+          description: Estado alterado; sessoes anteriores revogadas.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/accounts/{id}/reset-password:
+    parameters: [{$ref: '#/components/parameters/ResourceID'}]
+    post:
+      operationId: resetAccountPassword
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionCommand'}
+      responses:
+        '200':
+          description: Credenciais anteriores invalidadas; nova senha inicial exige troca.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InitialCredential'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/businesses:
+    get:
+      operationId: listAdminBusinesses
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Metadados administrativos de negocios, nao acesso operacional.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BusinessPage'}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: provisionBusiness
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, timezone]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 160}
+                timezone: {type: string, description: Nome IANA como America/Sao_Paulo; Local nao e aceito.}
+      responses:
+        '201':
+          description: Negocio criado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Business'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/businesses/{id}:
+    parameters: [{$ref: '#/components/parameters/ResourceID'}]
+    patch:
+      operationId: setBusinessActive
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ActivationInput'}
+      responses:
+        '200':
+          description: Estado do negocio alterado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Business'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/memberships:
+    get:
+      operationId: listMemberships
+      parameters: [{$ref: '#/components/parameters/Limit'}, {$ref: '#/components/parameters/Cursor'}]
+      responses:
+        '200':
+          description: Vinculos administrativos, incluindo os revogados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Membership'}}
+                  next_cursor: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: assignMembership
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [business_id, account_id, role]
+              properties:
+                business_id: {$ref: '#/components/schemas/ID'}
+                account_id: {$ref: '#/components/schemas/ID'}
+                role: {type: string, enum: [owner, organizer]}
+      responses:
+        '201':
+          description: Vinculo ativo criado ou reativado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Membership'}
+        default: {$ref: '#/components/responses/Problem'}
+  /admin/memberships/{id}:
+    parameters: [{$ref: '#/components/parameters/ResourceID'}]
+    delete:
+      operationId: removeMembership
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionCommand'}
+      responses:
+        '204': {description: Vinculo revogado; novas requisicoes operacionais sao negadas.}
+        default: {$ref: '#/components/responses/Problem'}
+  /signup:
+    post:
+      operationId: signup
+      security: []
+      description: |
+        Cadastro self-service sem sessao. kind owner cria a conta, o negocio e o vinculo de responsavel;
+        kind organizer cria so a conta. Abre a sessao (cookie). 409 duplicate_login; 429 rate_limited por IP.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, name, login, password, accept_terms]
+              properties:
+                kind: {type: string, enum: [owner, organizer]}
+                name: {type: string, minLength: 1, maxLength: 120}
+                login: {type: string, pattern: '^[a-z0-9][a-z0-9._@+-]{2,253}$'}
+                password: {type: string, minLength: 12}
+                business_name: {type: string, maxLength: 120, description: Obrigatorio quando kind e owner.}
+                timezone: {type: string, description: Padrao America/Sao_Paulo.}
+                accept_terms: {type: boolean, enum: [true]}
+      responses:
+        '201':
+          description: Conta criada e sessao aberta.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [account_id]
+                properties:
+                  account_id: {$ref: '#/components/schemas/ID'}
+                  business_id: {$ref: '#/components/schemas/ID'}
+        default: {$ref: '#/components/responses/Problem'}
+  /invitations:
+    get:
+      operationId: listInvitations
+      description: Convites e propostas em que a conta e responsavel ou organizadora, mais recentes primeiro.
+      responses:
+        '200':
+          description: Convites.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Invitation'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: createInvitation
+      description: |
+        owner_invite - a responsavel convida uma organizadora pelo login (business_id obrigatorio).
+        organizer_offer - a organizadora oferece o servico a uma responsavel pelo login.
+        409 already_member se ja organiza o negocio; 409 invitation_state_conflict se ja existe um pendente.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [direction, counterpart_login, monthly_fee_cents, commission_bps]
+              properties:
+                direction: {type: string, enum: [owner_invite, organizer_offer]}
+                business_id: {$ref: '#/components/schemas/ID'}
+                counterpart_login: {type: string}
+                monthly_fee_cents: {$ref: '#/components/schemas/PriceCents'}
+                commission_bps: {type: integer, minimum: 0, maximum: 10000}
+                message: {type: string, maxLength: 500}
+      responses:
+        '201':
+          description: Convite enviado.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Invitation'}
+        default: {$ref: '#/components/responses/Problem'}
+  /invitations/{id}/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/ResourceID'}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [accept, decline, counter, cancel]}}
+    post:
+      operationId: respondInvitation
+      description: |
+        accept/decline/counter - so quem recebeu; cancel - so quem enviou. accept libera o acesso de organizadora
+        e grava as condicoes; numa proposta da organizadora, a responsavel escolhe business_id. counter fecha o
+        pendente e cria outro na direcao contraria com as novas condicoes.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: {type: integer, minimum: 1}
+                business_id: {$ref: '#/components/schemas/ID'}
+                monthly_fee_cents: {$ref: '#/components/schemas/PriceCents'}
+                commission_bps: {type: integer, minimum: 0, maximum: 10000}
+                message: {type: string, maxLength: 500}
+      responses:
+        '200':
+          description: Convite atualizado (ou a contraproposta criada).
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Invitation'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/organizers:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: listOrganizers
+      description: Somente a responsavel. Organizadoras ativas com as condicoes combinadas.
+      responses:
+        '200':
+          description: Organizadoras.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [id, name, login, monthly_fee_cents, commission_bps]
+                      properties:
+                        id: {$ref: '#/components/schemas/ID'}
+                        name: {type: string}
+                        login: {type: string}
+                        monthly_fee_cents: {$ref: '#/components/schemas/PriceCents'}
+                        commission_bps: {type: integer, minimum: 0, maximum: 10000}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/organizers/{account_id}:
+    parameters:
+      - {$ref: '#/components/parameters/BusinessID'}
+      - {name: account_id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
+    delete:
+      operationId: endOrganizer
+      description: Somente a responsavel. Encerra o vinculo; a organizadora perde o acesso na hora.
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      responses:
+        '204': {description: Vinculo encerrado.}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/waitlist:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getWaitlist
+      description: Pessoas esperando e horarios liberados recentes, com o link de cada oferta.
+      responses:
+        '200':
+          description: Lista de espera.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entries, openings]
+                properties:
+                  entries: {type: array, items: {$ref: '#/components/schemas/WaitlistEntry'}}
+                  openings: {type: array, items: {$ref: '#/components/schemas/WaitlistOpening'}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      operationId: addToWaitlist
+      description: Coloca a cliente na espera de um servico, opcionalmente com profissional, entre duas datas (ate 120 dias).
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [client_id, service_id, earliest_date, latest_date]
+              properties:
+                client_id: {$ref: '#/components/schemas/ID'}
+                service_id: {$ref: '#/components/schemas/ID'}
+                professional_id: {type: string, description: ID ou vazio para qualquer profissional.}
+                earliest_date: {type: string, format: date}
+                latest_date: {type: string, format: date}
+                note: {type: string, maxLength: 300}
+      responses:
+        '201':
+          description: Entrada criada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WaitlistEntry'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/waitlist/{id}:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}, {$ref: '#/components/parameters/ResourceID'}]
+    delete:
+      operationId: removeFromWaitlist
+      parameters: [{$ref: '#/components/parameters/Origin'}, {$ref: '#/components/parameters/CSRFToken'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionCommand'}
+      responses:
+        '204': {description: Removida da espera.}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/waitlist/{token}:
+    parameters:
+      - {name: token, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]{24}$'}}
+    get:
+      operationId: getWaitlistClaim
+      security: []
+      description: Sem sessao. O link enviado a quem estava na espera.
+      responses:
+        '200':
+          description: Horario oferecido.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WaitlistClaim'}
+        default: {$ref: '#/components/responses/Problem'}
+  /public/waitlist/{token}/claim:
+    parameters:
+      - {name: token, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]{24}$'}}
+    post:
+      operationId: claimWaitlist
+      security: []
+      description: Quem confirmar primeiro fica com o horario. 409 opening_taken se ja foi ocupado; 429 rate_limited.
+      parameters: [{$ref: '#/components/parameters/Origin'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Horario reservado; manage_token aponta para o link pessoal.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WaitlistClaim'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/finance:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: getFinance
+      description: Somente a responsavel. Receita por dia e mes no fuso do negocio, sinais recebidos e agrupamentos.
+      parameters: [{$ref: '#/components/parameters/Month'}]
+      responses:
+        '200':
+          description: Financeiro do mes.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Finance'}
+        default: {$ref: '#/components/responses/Problem'}
+  /businesses/{business_id}/finance/export:
+    parameters: [{$ref: '#/components/parameters/BusinessID'}]
+    get:
+      operationId: exportFinance
+      description: Somente a responsavel. CSV (UTF-8 com BOM, separador ponto e virgula, decimais com virgula) para Excel/Planilhas.
+      parameters: [{$ref: '#/components/parameters/Month'}]
+      responses:
+        '200':
+          description: Planilha do mes.
+          content:
+            text/csv:
+              schema: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: organizagenda_session
+  parameters:
+    BusinessID:
+      name: business_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/ID'}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, minLength: 16, maxLength: 128, pattern: '^[A-Za-z0-9._:-]{16,128}$'}
+    IncludeInactive:
+      name: include_inactive
+      in: query
+      schema: {type: boolean, default: false}
+    BookingSlug:
+      name: slug
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[a-z0-9]{10,32}$'}
+    ManageToken:
+      name: token
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/ManageToken'}
+    Month:
+      name: month
+      in: query
+      required: true
+      schema: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      schema: {type: string, format: uri}
+    ResourceID:
+      name: id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/ID'}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+    Cursor:
+      name: cursor
+      in: query
+      schema: {type: string}
+    CSRFToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      schema: {type: string}
+  schemas:
+    CommunicationTemplate:
+      type: object
+      additionalProperties: false
+      required: [id, name, language, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        language: {type: string}
+        version: {type: integer, minimum: 1}
+    CommunicationWarnings:
+      type: array
+      uniqueItems: true
+      items:
+        type: string
+        enum: [awaiting_reconciliation, recipient_identity_unverified, contradictory_provider_evidence]
+    CommunicationMessage:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, client_id, kind, purpose, authorizer_id, configuration_version,
+        status, reason, created_at, version, destination, destination_version, template,
+        destination_source, template_source, attempt_count, last_attempt_at, job_status, job_reason, next_run_at, warnings]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        kind: {type: string, enum: [scheduled_campaign, reactivation, reminder, confirmation]}
+        purpose: {type: string, enum: [campaign, reminder]}
+        campaign_id: {$ref: '#/components/schemas/ID'}
+        campaign_status: {type: string, enum: [scheduled, running, completed, canceled]}
+        appointment_id: {$ref: '#/components/schemas/ID'}
+        schedule_revision: {type: integer, minimum: 1}
+        cycle_appointment_id: {$ref: '#/components/schemas/ID'}
+        authorizer_id: {$ref: '#/components/schemas/ID'}
+        configuration_version: {type: integer, minimum: 1}
+        status: {type: string, enum: [pending, prepared, submitted, delivered, failed, skipped, unknown, canceled]}
+        reason: {type: string}
+        created_at: {$ref: '#/components/schemas/Instant'}
+        version: {type: integer, minimum: 1}
+        destination: {type: string, description: E.164 ou vazio quando nao ha destino.}
+        destination_version: {type: integer, minimum: 1}
+        template: {$ref: '#/components/schemas/CommunicationTemplate'}
+        destination_source: {type: string, enum: [attempt, current_client]}
+        template_source: {type: string, enum: [attempt, campaign, current_configuration]}
+        attempt_count: {type: integer, minimum: 0}
+        last_attempt_at: {type: [string, 'null'], format: date-time}
+        job_status: {type: string, enum: ['', pending, running, done, failed, canceled, unknown]}
+        job_reason: {type: string}
+        next_run_at: {type: [string, 'null'], format: date-time}
+        warnings: {$ref: '#/components/schemas/CommunicationWarnings'}
+    CommunicationAttempt:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, client_id, message_id, number, purpose, destination, destination_version,
+        channel_id, template, state, reason, safe_to_retry, retry_not_before, prepared_at, submitted_at,
+        accepted_at, delivered_at, read_at, failed_at, acceptance_known, delivery_confirmed,
+        recipient_identity_verified, warnings]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        message_id: {$ref: '#/components/schemas/ID'}
+        number: {type: integer, minimum: 1}
+        purpose: {type: string, enum: [campaign, reminder]}
+        destination: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        destination_version: {type: integer, minimum: 1}
+        channel_id: {$ref: '#/components/schemas/ID'}
+        template: {$ref: '#/components/schemas/CommunicationTemplate'}
+        state: {type: string, enum: [prepared, submitting, accepted, delivered, read, rejected, unknown, failed]}
+        reason: {type: string}
+        safe_to_retry: {type: boolean}
+        retry_not_before: {type: [string, 'null'], format: date-time}
+        prepared_at: {$ref: '#/components/schemas/Instant'}
+        submitted_at: {type: [string, 'null'], format: date-time}
+        accepted_at: {type: [string, 'null'], format: date-time}
+        delivered_at: {type: [string, 'null'], format: date-time}
+        read_at: {type: [string, 'null'], format: date-time}
+        failed_at: {type: [string, 'null'], format: date-time}
+        acceptance_known: {type: boolean}
+        delivery_confirmed: {type: boolean}
+        recipient_identity_verified: {type: boolean}
+        warnings: {$ref: '#/components/schemas/CommunicationWarnings'}
+    ReminderSettings:
+      type: object
+      required: [id, business_id, authorizer_id, enabled, lead_minutes, template_id, evaluated_at, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        authorizer_id: {$ref: '#/components/schemas/ID'}
+        enabled: {type: boolean}
+        lead_minutes: {type: integer, minimum: 1, maximum: 2147483647}
+        template_id: {$ref: '#/components/schemas/ID'}
+        confirmation_enabled: {type: boolean, description: 'Confirmacao automatica logo apos marcar ou remarcar.'}
+        confirmation_template_id: {type: string, description: 'ID do modelo de lembrete usado na confirmacao, ou vazio.'}
+        evaluated_at: {type: string, format: date-time}
+        version: {type: integer, minimum: 1}
+    ReactivationRule:
+      type: object
+      required: [id, business_id, authorizer_id, enabled, inactive_days, template_id, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        authorizer_id: {$ref: '#/components/schemas/ID'}
+        enabled: {type: boolean}
+        inactive_days: {type: integer, minimum: 1, maximum: 2147483647}
+        template_id: {$ref: '#/components/schemas/ID'}
+        version: {type: integer, minimum: 1}
+    CampaignAudience:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: {type: string, enum: [clients, segment]}
+        client_ids:
+          type: array
+          description: Obrigatorio e nao vazio em clients; proibido quando nao vazio em segment.
+          items: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        inactive_days: {type: integer, minimum: 1, maximum: 2147483647}
+        history: {type: string, enum: [all, completed, none], default: all}
+      description: |
+        Filtros usam consumo concluido e inatividade em dias exatos de 24 horas.
+        Sem historico nao satisfaz inactive_days nem service_id. all nao exige
+        historico. IDs/servico precisam pertencer ao mesmo negocio.
+    CampaignPreviewInput:
+      type: object
+      additionalProperties: false
+      required: [template_id, audience]
+      properties:
+        template_id: {$ref: '#/components/schemas/ID'}
+        audience: {$ref: '#/components/schemas/CampaignAudience'}
+    CampaignInput:
+      type: object
+      additionalProperties: false
+      required: [template_id, audience, send_at]
+      properties:
+        template_id: {$ref: '#/components/schemas/ID'}
+        audience: {$ref: '#/components/schemas/CampaignAudience'}
+        send_at: {type: string, format: date-time}
+    CampaignPreview:
+      type: object
+      required: [as_of, matched, eligible, exclusions]
+      properties:
+        as_of: {type: string, format: date-time}
+        matched: {type: integer, minimum: 0}
+        eligible: {type: integer, minimum: 0}
+        exclusions:
+          type: array
+          items:
+            type: object
+            required: [reason, count]
+            properties:
+              reason: {type: string, enum: [missing_destination, consent_required, campaign_pending_reconciliation, campaign_frequency]}
+              count: {type: integer, minimum: 1}
+    Campaign:
+      type: object
+      required: [id, business_id, authorizer_id, channel_id, template_id, template_version, template_name, template_language, audience, send_at, status, recipient_count, version, timezone]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        authorizer_id: {$ref: '#/components/schemas/ID'}
+        channel_id: {$ref: '#/components/schemas/ID'}
+        template_id: {$ref: '#/components/schemas/ID'}
+        template_version: {type: integer, minimum: 1}
+        template_name: {type: string}
+        template_language: {type: string}
+        audience: {$ref: '#/components/schemas/CampaignAudience'}
+        send_at: {type: string, format: date-time}
+        status: {type: string, enum: [scheduled, running, completed, canceled]}
+        recipient_count: {type: integer, minimum: 0}
+        version: {type: integer, minimum: 1}
+        timezone: {type: string}
+    ConsentInput:
+      type: object
+      additionalProperties: false
+      required: [purpose, state, source, occurred_at, destination, expected_destination_version, expected_version]
+      properties:
+        purpose: {type: string, enum: [campaign, reminder]}
+        state: {type: string, enum: [granted, revoked]}
+        source: {type: string, minLength: 1, maxLength: 160}
+        occurred_at: {type: string, format: date-time}
+        destination: {type: string}
+        expected_destination_version: {type: integer, minimum: 1}
+        expected_version: {type: integer, minimum: 0}
+    ConsentEvent:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, client_id, purpose, destination, destination_version, state, source, occurred_at, recorded_at, actor_id, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        purpose: {type: string, enum: [campaign, reminder]}
+        destination: {type: string}
+        destination_version: {type: integer, minimum: 1}
+        state: {type: string, enum: [granted, revoked]}
+        source: {type: string}
+        occurred_at: {type: string, format: date-time}
+        recorded_at: {type: string, format: date-time}
+        actor_id: {$ref: '#/components/schemas/ID'}
+        version: {type: integer, minimum: 1}
+    ClientPermissions:
+      type: object
+      additionalProperties: false
+      required: [client_id, destination, destination_version, permissions]
+      properties:
+        client_id: {$ref: '#/components/schemas/ID'}
+        destination: {type: string}
+        destination_version: {type: integer, minimum: 1}
+        permissions:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [purpose, state, version, last_event]
+            properties:
+              purpose: {type: string, enum: [campaign, reminder]}
+              state: {type: string, enum: [not_granted, granted, revoked]}
+              version: {type: integer, minimum: 0}
+              last_event:
+                oneOf:
+                  - {$ref: '#/components/schemas/ConsentEvent'}
+                  - {type: 'null'}
+    WhatsAppChannel:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, waba_id, phone_number_id, display_phone_number, verified_name, enabled, provider_status, verification_status, active, blocked_reason, synced_at, version, template_issues]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        waba_id: {type: string, pattern: '^[1-9][0-9]{0,31}$'}
+        phone_number_id: {type: string, pattern: '^[1-9][0-9]{0,31}$'}
+        display_phone_number: {type: string}
+        verified_name: {type: string}
+        enabled: {type: boolean}
+        provider_status: {type: string}
+        verification_status: {type: string}
+        active: {type: boolean}
+        blocked_reason: {type: string}
+        synced_at: {type: string, format: date-time}
+        version: {type: integer, minimum: 1}
+        template_issues:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [provider_id, purpose, approval_status, reason]
+            properties:
+              provider_id: {type: string}
+              purpose: {type: string, enum: [campaign, reminder]}
+              approval_status: {type: string}
+              reason: {type: string}
+    WhatsAppTemplate:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, channel_id, provider_id, name, language, category, purpose, approval_status, parameter_format, variables, eligible, blocked_reason, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        channel_id: {$ref: '#/components/schemas/ID'}
+        provider_id: {type: string}
+        name: {type: string}
+        language: {type: string}
+        category: {type: string}
+        purpose: {type: string, enum: [campaign, reminder]}
+        approval_status: {type: string, const: APPROVED}
+        parameter_format: {type: string, enum: [POSITIONAL, NAMED]}
+        variables:
+          type: array
+          items: {type: string, enum: [business_name, client_first_name, appointment_date, appointment_time]}
+        eligible: {type: boolean}
+        blocked_reason: {type: string}
+        version: {type: integer, minimum: 1}
+    Indicators:
+      type: object
+      additionalProperties: false
+      required: [from, to, timezone, counts, services, revenue]
+      properties:
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        timezone: {type: string}
+        counts:
+          type: object
+          additionalProperties: false
+          required: [scheduled, confirmed, completed, canceled, no_show]
+          properties:
+            scheduled: {type: integer, minimum: 0}
+            confirmed: {type: integer, minimum: 0}
+            completed: {type: integer, minimum: 0}
+            canceled: {type: integer, minimum: 0}
+            no_show: {type: integer, minimum: 0}
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [service_id, service_name, completed]
+            properties:
+              service_id: {$ref: '#/components/schemas/ID'}
+              service_name: {type: string}
+              completed: {type: integer, minimum: 1}
+        revenue:
+          type: object
+          additionalProperties: false
+          description: Soma dos precos registrados nos agendamentos com inicio no periodo, em centavos. Nao e contabilidade.
+          required: [expected_cents, completed_cents, no_show_cents, deposits_paid_cents, unpriced]
+          properties:
+            expected_cents: {type: integer, minimum: 0, description: Agendados e confirmados.}
+            completed_cents: {type: integer, minimum: 0}
+            no_show_cents: {type: integer, minimum: 0, description: Valor perdido por faltas.}
+            deposits_paid_cents: {type: integer, minimum: 0}
+            unpriced: {type: integer, minimum: 0, description: Agendamentos nao cancelados sem preco registrado.}
+    SegmentClient:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, destination_version, version, has_completed_attendance, last_visit, last_appointment_id]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        destination_version: {$ref: '#/components/schemas/ExpectedVersion'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        has_completed_attendance: {type: boolean}
+        last_visit: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        last_appointment_id: {oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]}
+    Consumption:
+      type: object
+      additionalProperties: false
+      required: [id, appointment_id, client_id, professional_id, service_id, client_name, professional_name, service_name, duration_minutes, occurred_at, recorded_at]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        appointment_id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        client_name: {type: string}
+        professional_name: {type: string}
+        service_name: {type: string}
+        duration_minutes: {type: integer, minimum: 1, maximum: 2147483647}
+        occurred_at: {$ref: '#/components/schemas/Instant'}
+        recorded_at: {$ref: '#/components/schemas/Instant'}
+    AppointmentEvent:
+      type: object
+      additionalProperties: false
+      required: [id, occurred_at, origin, action]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        occurred_at: {$ref: '#/components/schemas/Instant'}
+        origin: {type: string, enum: [account, bootstrap, worker, webhook, public]}
+        actor_id: {$ref: '#/components/schemas/ID'}
+        actor_name: {type: string}
+        action: {type: string}
+        previous_version: {$ref: '#/components/schemas/ExpectedVersion'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    OutcomeInput:
+      type: object
+      additionalProperties: false
+      required: [status, expected_version]
+      properties:
+        status: {type: string, enum: [confirmed, canceled, completed, no_show]}
+        expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+    AppointmentInput:
+      type: object
+      additionalProperties: false
+      required: [client_id, professional_id, service_id, start]
+      properties:
+        client_id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        start: {$ref: '#/components/schemas/Instant'}
+    AppointmentUpdate:
+      type: object
+      additionalProperties: false
+      required: [client_id, professional_id, service_id, start, expected_version]
+      properties:
+        client_id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        start: {$ref: '#/components/schemas/Instant'}
+        expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+    Appointment:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, client_id, professional_id, service_id, client_name, professional_name, service_name, duration_minutes, start, end, status, version, schedule_revision, price_cents, deposit_cents, deposit_paid_at, source, buffer_minutes, series_id, client_action, client_action_at]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        client_name: {type: string}
+        professional_name: {type: string}
+        service_name: {type: string}
+        duration_minutes: {type: integer, minimum: 1, maximum: 2147483647}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        status: {type: string, enum: [scheduled, confirmed, canceled, completed, no_show]}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        schedule_revision: {$ref: '#/components/schemas/ExpectedVersion'}
+        price_cents:
+          oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]
+          description: Snapshot do preco do servico na reserva; mudar so o horario preserva.
+        deposit_cents:
+          oneOf: [{type: integer, minimum: 1}, {type: 'null'}]
+          description: Sinal (arredondado) calculado na reserva a partir do percentual do servico.
+        deposit_paid_at:
+          oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]
+          description: Registro manual do pagamento do sinal; nao integra com meios de pagamento.
+        source: {type: string, enum: [staff, public], description: public quando pedido pelo link de agendamento.}
+        buffer_minutes: {$ref: '#/components/schemas/BufferMinutes'}
+        series_id:
+          oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]
+          description: Recorrencia a que o agendamento pertence.
+        client_action:
+          oneOf: [{type: string, enum: [rescheduled, canceled]}, {type: 'null'}]
+          description: O que a cliente fez pelo link pessoal.
+        client_action_at: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+    BookingLink:
+      type: object
+      additionalProperties: false
+      required: [enabled, cutoff_hours]
+      properties:
+        enabled: {type: boolean}
+        slug: {type: string, pattern: '^[a-z0-9]{10,32}$'}
+        cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+    BufferMinutes: {type: integer, minimum: 0, maximum: 120, description: 'Intervalo livre depois do atendimento (limpeza, preparo).'}
+    CutoffHours: {type: integer, minimum: 0, maximum: 168, description: 'Antecedencia minima (horas) para a cliente remarcar ou cancelar pelo link.'}
+    ManageToken: {type: string, pattern: '^[a-z0-9]{24}$'}
+    Closure:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, start, end, reason, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        reason: {type: string, maxLength: 120}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    ClientAppointment:
+      type: object
+      additionalProperties: false
+      required: [business_name, timezone, service_name, professional_name, client_name, start, end, status, price_cents, deposit_cents, cutoff_hours, deadline, can_change, client_action]
+      properties:
+        business_name: {type: string}
+        timezone: {type: string}
+        service_name: {type: string}
+        professional_name: {type: string}
+        client_name: {type: string}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        status: {type: string, enum: [scheduled, confirmed, canceled, completed, no_show]}
+        price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+        deposit_cents: {oneOf: [{type: integer, minimum: 1}, {type: 'null'}]}
+        cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+        deadline: {$ref: '#/components/schemas/Instant'}
+        can_change: {type: boolean}
+        client_action: {oneOf: [{type: string, enum: [rescheduled, canceled]}, {type: 'null'}]}
+    PriceCents: {type: integer, minimum: 0, maximum: 100000000, description: Valor em centavos de real.}
+    DepositPercent: {type: integer, minimum: 1, maximum: 100}
+    LeadStage: {type: string, enum: [contact, interested, booked, lost]}
+    LeadSource: {type: string, enum: [instagram, whatsapp, referral, google, walk_in, other]}
+    Lead:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, source, stage, next_step, next_step_on, notes, lost_reason, client_id, created_by, created_by_name, created_at, updated_at, converted_at, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        source: {$ref: '#/components/schemas/LeadSource'}
+        stage: {$ref: '#/components/schemas/LeadStage'}
+        next_step: {type: string}
+        next_step_on: {oneOf: [{type: string, format: date}, {type: 'null'}]}
+        notes: {type: string}
+        lost_reason: {type: string}
+        client_id: {oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]}
+        created_by: {$ref: '#/components/schemas/ID'}
+        created_by_name: {type: string}
+        created_at: {$ref: '#/components/schemas/Instant'}
+        updated_at: {$ref: '#/components/schemas/Instant'}
+        converted_at: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    OrganizerTerms:
+      type: object
+      additionalProperties: false
+      required: [monthly_fee_cents, commission_bps, version]
+      properties:
+        monthly_fee_cents: {type: integer, minimum: 0}
+        commission_bps: {type: integer, minimum: 0, maximum: 10000, description: 'Comissao em pontos-base (1250 = 12.5 por cento) sobre a receita realizada atribuida.'}
+        version: {type: integer, minimum: 0, description: 0 quando ainda nao ha termos definidos.}
+    ProfessionalTotals:
+      type: object
+      additionalProperties: false
+      required: [completed, no_show, revenue_cents, unpriced, commission_cents]
+      properties:
+        completed: {type: integer, minimum: 0}
+        no_show: {type: integer, minimum: 0}
+        revenue_cents: {type: integer, minimum: 0}
+        unpriced: {type: integer, minimum: 0}
+        commission_cents: {type: integer, minimum: 0}
+    ProfessionalResult:
+      type: object
+      additionalProperties: false
+      required: [professional_id, name, active, commission_bps, version, completed, no_show, revenue_cents, unpriced, commission_cents]
+      properties:
+        professional_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        active: {type: boolean}
+        commission_bps: {type: integer, minimum: 0, maximum: 10000}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        completed: {type: integer, minimum: 0}
+        no_show: {type: integer, minimum: 0}
+        revenue_cents: {type: integer, minimum: 0}
+        unpriced: {type: integer, minimum: 0, description: Realizados sem preco cadastrado.}
+        commission_cents: {type: integer, minimum: 0}
+    OrganizerMetrics:
+      type: object
+      additionalProperties: false
+      description: Atribuidos = criados pela organizadora + reativados (ate 30 dias apos a mensagem de reativacao aceita, autorizada por ela). Receita = soma dos precos registrados.
+      required: [created, created_completed, created_canceled, reactivations, leads_created, leads_converted, revenue_cents, expected_cents, unpriced, commission_cents, fee_due_cents, business_revenue_cents]
+      properties:
+        created: {type: integer, minimum: 0}
+        created_completed: {type: integer, minimum: 0}
+        created_canceled: {type: integer, minimum: 0}
+        reactivations: {type: integer, minimum: 0}
+        leads_created: {type: integer, minimum: 0}
+        leads_converted: {type: integer, minimum: 0}
+        revenue_cents: {type: integer, minimum: 0}
+        expected_cents: {type: integer, minimum: 0}
+        unpriced: {type: integer, minimum: 0}
+        commission_cents: {type: integer, minimum: 0}
+        fee_due_cents: {type: integer, minimum: 0}
+        business_revenue_cents: {type: integer, minimum: 0}
+    Availability:
+      type: object
+      additionalProperties: false
+      required: [date, timezone, professional_id, service_id, duration_minutes, intervals]
+      properties:
+        date: {type: string, format: date}
+        timezone: {type: string}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        service_id: {$ref: '#/components/schemas/ID'}
+        duration_minutes: {type: integer, minimum: 1, maximum: 2147483647}
+        intervals:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, end, latest_start]
+            properties:
+              start: {$ref: '#/components/schemas/Instant'}
+              end: {$ref: '#/components/schemas/Instant'}
+              latest_start: {$ref: '#/components/schemas/Instant'}
+    UnavailabilityBlock:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, professional_id, start, end, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    WorkingInterval:
+      type: object
+      additionalProperties: false
+      required: [weekday, start_minute, end_minute]
+      description: Intervalo local semiaberto; start_minute deve ser menor que end_minute. Divida horarios noturnos em dois dias.
+      properties:
+        weekday: {type: integer, minimum: 0, maximum: 6, description: Domingo = 0.}
+        start_minute: {type: integer, minimum: 0, maximum: 1439}
+        end_minute: {type: integer, minimum: 1, maximum: 1440}
+    WeeklyAvailability:
+      type: object
+      additionalProperties: false
+      required: [professional_id, timezone, version, intervals]
+      properties:
+        professional_id: {$ref: '#/components/schemas/ID'}
+        timezone: {type: string}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        intervals: {type: array, items: {$ref: '#/components/schemas/WorkingInterval'}}
+    PhoneInput:
+      type: string
+      maxLength: 64
+      description: Vazio para remover/omitir. Informe + e codigo internacional; pontuacao comum e aceita. Valida via libphonenumber e grava E.164, sem extensoes.
+    Client:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, destination_version, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        destination_version: {$ref: '#/components/schemas/ExpectedVersion'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    ClientListItem:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, destination_version, version, last_visit]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        phone: {type: string, pattern: '^\+[1-9][0-9]{1,14}$'}
+        destination_version: {$ref: '#/components/schemas/ExpectedVersion'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        last_visit: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+    DurationMinutes:
+      type: integer
+      format: int32
+      minimum: 1
+      maximum: 2147483647
+    Service:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, duration_minutes, price_cents, deposit_percent, buffer_minutes, active, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        duration_minutes: {$ref: '#/components/schemas/DurationMinutes'}
+        price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
+        deposit_percent: {oneOf: [{$ref: '#/components/schemas/DepositPercent'}, {type: 'null'}]}
+        buffer_minutes: {$ref: '#/components/schemas/BufferMinutes'}
+        active: {type: boolean}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    Professional:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, name, active, version, service_ids, commission_bps]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        account_id: {$ref: '#/components/schemas/ID'}
+        active: {type: boolean}
+        service_ids:
+          description: Servicos que ela faz; vazio significa todos.
+          type: array
+          items: {$ref: '#/components/schemas/ID'}
+        commission_bps: {type: integer, minimum: 0, maximum: 10000, description: 'Comissao sobre atendimentos realizados (centesimos de por cento).'}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    Account:
+      type: object
+      additionalProperties: false
+      required: [id, name, login, active, administrator, password_change_required, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        login: {type: string}
+        active: {type: boolean}
+        administrator: {type: boolean}
+        password_change_required: {type: boolean}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    AccountInput:
+      type: object
+      additionalProperties: false
+      required: [name, login]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 160}
+        login: {type: string, description: Identificador ASCII de 3 a 254 caracteres normalizado para minusculas sem espacos externos.}
+        administrator: {type: boolean, default: false}
+    InitialCredential:
+      type: object
+      additionalProperties: false
+      required: [account, initial_password]
+      properties:
+        account: {$ref: '#/components/schemas/Account'}
+        initial_password: {type: string, description: 'Segredo inicial exibido uma unica vez; vazio quando delivery e email.'}
+        delivery: {type: string, enum: [password, email], description: 'email - com o Supabase Auth ligado, a pessoa recebe convite ou link de nova senha.'}
+        email_sent: {type: boolean, description: 'Em delivery email, se o Supabase aceitou enviar o e-mail.'}
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, account, expires_at, csrf_token]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        account: {$ref: '#/components/schemas/Account'}
+        expires_at: {$ref: '#/components/schemas/Instant'}
+        csrf_token: {type: string}
+    Business:
+      type: object
+      additionalProperties: false
+      required: [id, name, timezone, active, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        timezone: {type: string}
+        active: {type: boolean}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    BusinessPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Business'}}
+        next_cursor: {type: string}
+    Workspace:
+      type: object
+      additionalProperties: false
+      required: [id, name, timezone, active, version, roles]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        timezone: {type: string}
+        active: {type: boolean}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+        roles:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, enum: [owner, organizer]}
+    WorkspacePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Workspace'}}
+        next_cursor: {type: string}
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [id, business_id, account_id, role, active, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        business_id: {$ref: '#/components/schemas/ID'}
+        account_id: {$ref: '#/components/schemas/ID'}
+        role: {type: string, enum: [owner, organizer]}
+        active: {type: boolean}
+        version: {$ref: '#/components/schemas/ExpectedVersion'}
+    ActivationInput:
+      type: object
+      additionalProperties: false
+      required: [active, expected_version]
+      properties:
+        active: {type: boolean}
+        expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+    VersionCommand:
+      type: object
+      additionalProperties: false
+      required: [expected_version]
+      properties:
+        expected_version: {$ref: '#/components/schemas/ExpectedVersion'}
+    ID:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    Instant:
+      type: string
+      format: date-time
+      description: RFC3339 com offset explicito; precisao de microssegundos. Fracoes nao representaveis exatamente no banco sao rejeitadas.
+    ExpectedVersion:
+      type: integer
+      minimum: 1
+    Person:
+      type: object
+      additionalProperties: false
+      required: [id, name, login]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        login: {type: string}
+    Invitation:
+      type: object
+      additionalProperties: false
+      required: [id, direction, business_id, business_name, owner, organizer, monthly_fee_cents, commission_bps, message, status, created_at, responded_at, version, incoming]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        direction: {type: string, enum: [owner_invite, organizer_offer]}
+        business_id: {oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]}
+        business_name: {type: [string, 'null']}
+        owner: {$ref: '#/components/schemas/Person'}
+        organizer: {$ref: '#/components/schemas/Person'}
+        monthly_fee_cents: {$ref: '#/components/schemas/PriceCents'}
+        commission_bps: {type: integer, minimum: 0, maximum: 10000}
+        message: {type: string}
+        status: {type: string, enum: [pending, accepted, declined, canceled, countered]}
+        created_at: {$ref: '#/components/schemas/Instant'}
+        responded_at: {oneOf: [{$ref: '#/components/schemas/Instant'}, {type: 'null'}]}
+        version: {type: integer, minimum: 1}
+        incoming: {type: boolean, description: Verdadeiro quando cabe a esta conta responder.}
+    WaitlistEntry:
+      type: object
+      additionalProperties: false
+      required: [id, client_id, client_name, client_phone, service_id, service_name, professional_id, professional_name, earliest_date, latest_date, note, status, created_at, version]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        client_id: {$ref: '#/components/schemas/ID'}
+        client_name: {type: string}
+        client_phone: {type: string}
+        service_id: {$ref: '#/components/schemas/ID'}
+        service_name: {type: string}
+        professional_id: {oneOf: [{$ref: '#/components/schemas/ID'}, {type: 'null'}]}
+        professional_name: {type: [string, 'null']}
+        earliest_date: {type: string, format: date}
+        latest_date: {type: string, format: date}
+        note: {type: string}
+        status: {type: string, enum: [waiting, booked, removed]}
+        created_at: {$ref: '#/components/schemas/Instant'}
+        version: {type: integer, minimum: 1}
+    WaitlistOpening:
+      type: object
+      additionalProperties: false
+      required: [id, professional_id, professional_name, service_id, service_name, start, end, status, filled_by, created_at, offers]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        professional_id: {$ref: '#/components/schemas/ID'}
+        professional_name: {type: string}
+        service_id: {$ref: '#/components/schemas/ID'}
+        service_name: {type: string}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        status: {type: string, enum: [open, filled, closed]}
+        filled_by: {type: [string, 'null'], description: Nome da cliente da lista que ficou com a vaga.}
+        created_at: {$ref: '#/components/schemas/Instant'}
+        offers:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            additionalProperties: false
+            required: [token, entry_id, client_name, client_phone]
+            properties:
+              token: {type: string, pattern: '^[a-z0-9]{24}$'}
+              entry_id: {$ref: '#/components/schemas/ID'}
+              client_name: {type: string}
+              client_phone: {type: string}
+    WaitlistClaim:
+      type: object
+      additionalProperties: false
+      required: [business_name, timezone, service_name, professional_name, client_first_name, start, end, state, manage_token]
+      properties:
+        business_name: {type: string}
+        timezone: {type: string}
+        service_name: {type: string}
+        professional_name: {type: string}
+        client_first_name: {type: string}
+        start: {$ref: '#/components/schemas/Instant'}
+        end: {$ref: '#/components/schemas/Instant'}
+        state: {type: string, enum: [open, taken, expired, booked]}
+        manage_token: {oneOf: [{$ref: '#/components/schemas/ManageToken'}, {type: 'null'}]}
+    FinanceDay:
+      type: object
+      additionalProperties: false
+      required: [date, completed, revenue_cents, expected_cents, deposits_cents, no_show, canceled]
+      properties:
+        date: {type: string}
+        completed: {type: integer, minimum: 0}
+        revenue_cents: {type: integer, minimum: 0}
+        expected_cents: {type: integer, minimum: 0}
+        deposits_cents: {type: integer, minimum: 0}
+        no_show: {type: integer, minimum: 0}
+        canceled: {type: integer, minimum: 0}
+    FinanceGroup:
+      type: object
+      additionalProperties: false
+      required: [id, name, completed, revenue_cents]
+      properties:
+        id: {$ref: '#/components/schemas/ID'}
+        name: {type: string}
+        completed: {type: integer, minimum: 0}
+        revenue_cents: {type: integer, minimum: 0}
+    Finance:
+      type: object
+      additionalProperties: false
+      required: [month, timezone, days, totals, ticket_cents, unpriced, pending_deposit_cents, months, services, professionals, deposits]
+      properties:
+        month: {type: string, pattern: '^[0-9]{4}-[0-9]{2}$'}
+        timezone: {type: string}
+        days: {type: array, items: {$ref: '#/components/schemas/FinanceDay'}}
+        totals: {$ref: '#/components/schemas/FinanceDay'}
+        ticket_cents: {type: integer, minimum: 0}
+        unpriced: {type: integer, minimum: 0, description: Atendimentos concluidos sem valor registrado.}
+        pending_deposit_cents: {type: integer, minimum: 0}
+        months:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            required: [month, completed, revenue_cents]
+            properties:
+              month: {type: string}
+              completed: {type: integer, minimum: 0}
+              revenue_cents: {type: integer, minimum: 0}
+        services: {type: array, items: {$ref: '#/components/schemas/FinanceGroup'}}
+        professionals: {type: array, items: {$ref: '#/components/schemas/FinanceGroup'}}
+        deposits:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [appointment_id, client_name, service_name, start, paid_at, amount_cents]
+            properties:
+              appointment_id: {$ref: '#/components/schemas/ID'}
+              client_name: {type: string}
+              service_name: {type: string}
+              start: {$ref: '#/components/schemas/Instant'}
+              paid_at: {$ref: '#/components/schemas/Instant'}
+              amount_cents: {type: integer, minimum: 0}
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, request_id]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        code:
+          type: string
+          description: |
+            Codigos basicos: invalid_json, body_too_large, unsupported_media_type,
+            invalid_input, unauthenticated, forbidden, not_found, version_conflict,
+            invalid_idempotency, idempotency_conflict, availability_conflict,
+            appointment_conflict, unavailable_time, appointment_state_conflict,
+            rate_limited, internal_error, duplicate_login, invitation_state_conflict,
+            already_member, opening_taken, account_not_found, email_not_confirmed.
+        detail: {type: string}
+        request_id: {type: string}
+        field_errors:
+          type: object
+          additionalProperties: {type: string}
+        conflicts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, start, end]
+            properties:
+              id: {$ref: '#/components/schemas/ID'}
+              start: {$ref: '#/components/schemas/Instant'}
+              end: {$ref: '#/components/schemas/Instant'}
+  responses:
+    Problem:
+      description: Falha explicita; nenhuma alteracao confirmada.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}

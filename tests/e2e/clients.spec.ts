@@ -1,0 +1,138 @@
+import { expect, test, type Page } from '@playwright/test'
+
+interface Fixture {
+  catalogLogin: string; catalogPassword: string; catalogBusinessId: string; catalogBusinessName: string
+  catalogSecondId: string; catalogSecondName: string
+}
+async function fits(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+}
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
+test.afterEach(async ({ page }) => { await page.goto('about:blank') })
+test('client profiles preserve completed history and destination-specific independent evidence', async ({ page }, info) => {
+  test.setTimeout(120_000)
+  if (!process.env.E2E_FIXTURES) throw new Error('Use isolated PostgreSQL fixture')
+  const f = (JSON.parse(process.env.E2E_FIXTURES) as Record<string, Fixture>)[info.project.name]!
+  await page.goto('/')
+  await page.getByLabel('Login', { exact: true }).fill(f.catalogLogin)
+  await page.getByLabel('Senha', { exact: true }).fill(f.catalogPassword)
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click()
+  await page.getByRole('link', { name: `${f.catalogBusinessName} Fuso: America/Sao_Paulo` }).click()
+  await page.getByRole('link', { name: 'Clientes', exact: true }).click()
+  await page.getByRole('button', { name: 'Abrir Cliente reservada' }).click()
+  const profile = page.getByRole('region', { name: 'Perfil da cliente' })
+  await expect(profile.getByRole('heading', { name: 'Cliente reservada' })).toBeFocused()
+  await expect(profile.getByText('Corte antigo', { exact: true })).toBeVisible()
+  await expect(profile.getByText('Bia antiga · Cliente antiga')).toBeVisible()
+  await expect(profile.getByText('15/01/2025, 10:00 · 30 min')).toBeVisible()
+  await expect(profile.getByText(/Sem destino válido/)).toBeVisible()
+  await expect(profile.getByRole('button', { name: 'Salvar Campanhas' })).toBeDisabled()
+  await fits(page)
+  await profile.getByRole('link', { name: 'Voltar' }).click()
+
+  await page.getByRole('button', { name: 'Nova cliente' }).click()
+  await profile.getByLabel('Nome da cliente').fill('Cliente consentimento')
+  for (const [phone, local] of [['11999999999', true], ['+999123456789', false], ['+55', false], ['++5511999999999', true]] as const) {
+    await profile.getByLabel('Telefone WhatsApp').fill(phone)
+    const response = local ? undefined : page.waitForResponse(response =>
+      response.url().endsWith(`/businesses/${f.catalogBusinessId}/clients`) && response.request().method() === 'POST')
+    await profile.getByRole('button', { name: 'Salvar', exact: true }).click()
+    if (response) {
+      expect((await response).status()).toBe(422)
+      await expect(profile.getByRole('alert')).toContainText('Confira os dados informados.')
+    } else {
+      await expect(profile.getByText('Informe telefone com + e código do país válido.')).toBeVisible()
+      await expect(profile.getByLabel('Telefone WhatsApp')).toHaveAttribute('aria-invalid', 'true')
+      await expect(profile.getByLabel('Telefone WhatsApp')).toHaveAccessibleDescription(/Informe telefone com \+ e código do país válido\./)
+    }
+    await expect(profile.getByText('Cliente salva.', { exact: true })).toHaveCount(0)
+    await expect(profile.getByLabel('Nome da cliente')).toHaveValue('Cliente consentimento')
+    await expect(profile.getByLabel('Telefone WhatsApp')).toHaveValue(phone)
+  }
+  await profile.getByLabel('Telefone WhatsApp').fill('+55 (11) 99999-9999')
+  await profile.getByRole('button', { name: 'Salvar', exact: true }).click()
+  await expect(profile.getByLabel('Telefone WhatsApp')).toHaveValue('+5511999999999')
+  await expect(profile.getByText('Nenhum atendimento concluído.', { exact: true })).toBeVisible()
+  await profile.getByLabel('Origem de Campanhas').fill('Autorização presencial assinada')
+  await profile.getByLabel('Data de Campanhas').fill('2025-01-15T10:00')
+  await profile.getByRole('button', { name: 'Salvar Campanhas' }).click()
+  await expect(profile.getByText('Consentimento registrado.', { exact: true })).toBeVisible()
+  const campaigns = profile.locator('fieldset').filter({ has: page.getByText('Campanhas', { exact: true }) })
+  const reminders = profile.locator('fieldset').filter({ has: page.getByText('Lembretes', { exact: true }) })
+  await expect(campaigns.getByText('Autorizado', { exact: true })).toBeVisible()
+  await expect(reminders.getByText('Não autorizado', { exact: true })).toBeVisible()
+  await profile.getByLabel('Ação para Campanhas').selectOption('revoked')
+  await profile.getByLabel('Origem de Campanhas').fill('Pedido da cliente')
+  await profile.getByLabel('Data de Campanhas').fill('2025-01-16T10:00')
+  await profile.getByRole('button', { name: 'Salvar Campanhas' }).click()
+  await expect(campaigns.getByText('Revogado', { exact: true })).toBeVisible()
+  await profile.getByLabel('Origem de Lembretes').fill('Confirmação presencial')
+  await profile.getByLabel('Data de Lembretes').fill('2025-01-16T10:00')
+  await profile.getByRole('button', { name: 'Salvar Lembretes' }).click()
+  await expect(reminders.getByText('Autorizado', { exact: true })).toBeVisible()
+
+  const me = await (await page.request.get('/api/v1/me')).json()
+  const headers = { Origin: 'http://127.0.0.1:4179', 'X-CSRF-Token': me.csrf_token as string }
+  const base = `/api/v1/businesses/${f.catalogBusinessId}/clients`
+  const clients = await (await page.request.get(`${base}?q=consentimento`)).json()
+  const client = clients.items[0]
+  const currentPermissions = await (await page.request.get(`${base}/${client.id}/consents`)).json()
+  const reminder = currentPermissions.permissions.find((p: { purpose: string }) => p.purpose === 'reminder')
+  expect((await page.request.post(`${base}/${client.id}/consents`, { headers, data: {
+    purpose: 'reminder', state: 'revoked', source: 'Revogação concorrente', occurred_at: '2025-01-17T10:00:00-03:00',
+    destination: client.phone, expected_destination_version: client.destination_version, expected_version: reminder.version,
+  } })).status()).toBe(201)
+  await profile.getByLabel('Origem de Lembretes').fill('Evidência anterior à revogação')
+  await profile.getByLabel('Data de Lembretes').fill('2025-01-17T10:00')
+  await profile.getByRole('button', { name: 'Salvar Lembretes' }).click()
+  await expect(profile.getByRole('button', { name: 'Revisar dados atuais' })).toBeVisible()
+  await expect(profile.getByRole('button', { name: 'Salvar Lembretes' })).toBeDisabled()
+  await profile.getByRole('button', { name: 'Revisar dados atuais' }).click()
+  await expect(reminders.getByText('Revogado', { exact: true })).toBeVisible()
+  // A formatting-only edit must preserve the same destination version/evidence.
+  await profile.getByLabel('Telefone WhatsApp').fill('+55 (11) 99999-9999')
+  await profile.getByRole('button', { name: 'Salvar', exact: true }).click()
+  await expect(profile.getByLabel('Telefone WhatsApp')).toHaveValue('+5511999999999')
+  await expect(reminders.getByText('Revogado', { exact: true })).toBeVisible()
+  const freshClient = await (await page.request.get(`${base}/${client.id}`)).json()
+  expect(freshClient.destination_version).toBe(client.destination_version)
+  // Change the destination concurrently; the stale form must never copy consent.
+  expect((await page.request.patch(`${base}/${client.id}`, { headers, data: { phone: '+5511988888888', expected_version: freshClient.version } })).status()).toBe(200)
+  await profile.getByLabel('Origem de Lembretes').fill('Evidência antiga')
+  await profile.getByLabel('Data de Lembretes').fill('2025-01-17T10:00')
+  await profile.getByRole('button', { name: 'Salvar Lembretes' }).click()
+  await expect(profile.getByRole('button', { name: 'Revisar dados atuais' })).toBeVisible()
+  await expect(profile.getByRole('button', { name: 'Salvar Lembretes' })).toBeDisabled()
+  await profile.getByRole('button', { name: 'Revisar dados atuais' }).click()
+  await expect(profile.getByLabel('Telefone WhatsApp')).toHaveValue('+5511988888888')
+  await expect(campaigns.getByText('Não autorizado', { exact: true })).toBeVisible()
+  await expect(reminders.getByText('Não autorizado', { exact: true })).toBeVisible()
+  await profile.getByLabel('Telefone WhatsApp').fill('')
+  await profile.getByRole('button', { name: 'Salvar', exact: true }).click()
+  await expect(profile.getByText(/Sem destino válido/)).toBeVisible()
+  await expect(profile.getByRole('button', { name: 'Salvar Campanhas' })).toBeDisabled()
+  await profile.getByLabel('Telefone WhatsApp').fill('+5511999999999')
+  await profile.getByRole('button', { name: 'Salvar', exact: true }).click()
+  await expect(profile.getByText(/Telefone alterado. As permissões anteriores/)).toBeVisible()
+  await expect(reminders.getByText('Não autorizado', { exact: true })).toBeVisible()
+  await expect(profile.getByText('Evidência antiga', { exact: true })).toHaveCount(0)
+  await expect(profile.getByText('Campanhas · Revogado', { exact: true })).toBeVisible()
+  await fits(page)
+  await profile.getByRole('link', { name: 'Voltar' }).click()
+  await page.getByLabel('Nome ou telefone').fill('consentimento')
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Abrir Cliente consentimento' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Abrir Cliente reservada' })).toHaveCount(0)
+  await page.getByLabel('Nome ou telefone').fill('5511999999999')
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Abrir Cliente consentimento' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Abrir Cliente reservada' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Trocar negócio', exact: true }).click()
+  await page.getByRole('link', { name: `${f.catalogSecondName} Fuso: Europe/Lisbon` }).click()
+  await page.getByRole('link', { name: 'Clientes', exact: true }).click()
+  await page.getByLabel('Nome ou telefone').fill('consentimento')
+  await page.getByRole('button', { name: 'Buscar', exact: true }).click()
+  await expect(page.getByText('Nenhuma cliente encontrada', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Abrir Cliente consentimento' })).toHaveCount(0)
+  await fits(page)
+})

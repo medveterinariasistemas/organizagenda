@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["vite/client", "node", "@testing-library/jest-dom"],
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "test", "vitest.config.ts", "vite.config.ts", "../playwright.config.ts", "../tests/e2e"]
+}

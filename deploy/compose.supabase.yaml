@@ -1,0 +1,16 @@
+# Banco no Supabase: use junto com o compose principal.
+#   podman compose -f deploy/compose.yaml -f deploy/compose.supabase.yaml --profile runtime up -d
+# O Postgres local deixa de subir (fica no perfil "local-database") e a API, o worker,
+# as migrações e o admin usam as URLs do Supabase gravadas em deploy/secrets/*_database_url
+# (veja deploy/SUPABASE.md).
+services:
+  postgres:
+    profiles: [local-database]
+  api:
+    depends_on: !reset {}
+  worker:
+    depends_on: !reset {}
+  migrate:
+    depends_on: !reset {}
+  admin:
+    depends_on: !reset {}
