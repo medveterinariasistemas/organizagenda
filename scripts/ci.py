@@ -103,6 +103,8 @@ def owned_project(args, base, *, runtime=False):
             env.update({
                 "HTTPS_BIND_ADDR": "127.0.0.1", "HTTPS_PORT": str(web_port),
                 "APP_ORIGIN": f"https://localhost:{https_port}",
+                # O pacote é testado sem um projeto Supabase: libera o login local só aqui.
+                "ALLOW_PASSWORD_LOGIN": "1",
                 "TLS_CERTIFICATE_FILE": str(directory / "secrets/tls.crt"),
                 "TLS_KEY_FILE": str(directory / "secrets/tls.key"),
             })

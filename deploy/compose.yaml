@@ -39,6 +39,19 @@ services:
   postgres:
     image: docker.io/library/postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
     container_name: ${COMPOSE_PROJECT_NAME}_postgres
+    # O script de papéis roda como o usuário "postgres", que não lê os segredos montados
+    # pelo Docker (arquivos 0600 do dono no host). Como root, o entrypoint copia só os
+    # dois de que ele precisa para uma pasta privada do postgres, dentro do container.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        set -eu;
+        install -d -m 0700 -o postgres -g postgres /run/organizagenda-init;
+        for secret in migrator_password application_password; do
+        install -m 0400 -o postgres -g postgres /run/secrets/$$secret /run/organizagenda-init/$$secret;
+        done;
+        exec docker-entrypoint.sh postgres
     environment:
       POSTGRES_DB: organizagenda
       POSTGRES_USER: postgres

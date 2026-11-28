@@ -1,8 +1,10 @@
 #!/bin/sh
 set -eu
 
-MIGRATOR_PASSWORD="$(cat /run/secrets/migrator_password)"
-APPLICATION_PASSWORD="$(cat /run/secrets/application_password)"
+# Cópias feitas pelo entrypoint do compose, legíveis só pelo usuário postgres
+# (os segredos montados pelo Docker pertencem ao dono no host, com modo 0600).
+MIGRATOR_PASSWORD="$(cat /run/organizagenda-init/migrator_password)"
+APPLICATION_PASSWORD="$(cat /run/organizagenda-init/application_password)"
 export MIGRATOR_PASSWORD APPLICATION_PASSWORD
 
 psql --no-psqlrc --set ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
