@@ -178,7 +178,8 @@ def owned_project(args, base, *, runtime=False):
             for _, identifier in sorted(containers):
                 run([args.engine, "stop", "--time", "25", identifier], env, capture=True)
                 run([args.engine, "rm", identifier], env, capture=True)
-            run([*compose, "down", "--volumes"], env)
+            # Com os perfis: sem eles o compose não remove a rede "frontend" dos serviços do runtime.
+            run([*compose, "--profile", "runtime", "--profile", "tools", "down", "--volumes"], env)
             for image in images:
                 status, _ = run([args.engine, "image", "inspect", image], env, capture=True, check=False)
                 if status == 0:
