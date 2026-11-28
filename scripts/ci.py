@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import os
+import random
 from pathlib import Path
 import re
 import signal
@@ -105,6 +106,8 @@ def owned_project(args, base, *, runtime=False):
                 "APP_ORIGIN": f"https://localhost:{https_port}",
                 # O pacote é testado sem um projeto Supabase: libera o login local só aqui.
                 "ALLOW_PASSWORD_LOGIN": "1",
+                # Sub-rede própria por projeto: a fixa do .env colide com outras redes do runner.
+                "FRONTEND_SUBNET": f"10.{random.randint(20, 219)}.{random.randint(1, 250)}.0/24",
                 "TLS_CERTIFICATE_FILE": str(directory / "secrets/tls.crt"),
                 "TLS_KEY_FILE": str(directory / "secrets/tls.key"),
             })
