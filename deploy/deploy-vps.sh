@@ -104,7 +104,7 @@ phase_env() {
     done
     echo "AUTOMATION_ENABLED=${AUTOMATION_ENABLED:-false}"
   } >"$tmp"
-  "${SSH[@]}" "$REMOTE" 'umask 077; mkdir -p /opt/ganiza; cat >/opt/ganiza/.env.new && mv /opt/ganiza/.env.new /opt/ganiza/.env && chmod 600 /opt/ganiza/.env' <"$tmp"
+  "${SSH[@]}" "$REMOTE" 'install -d -m 755 /opt/ganiza; umask 077; cat >/opt/ganiza/.env.new && mv /opt/ganiza/.env.new /opt/ganiza/.env && chmod 600 /opt/ganiza/.env' <"$tmp"
   rm -f "$tmp"
   echo "Gravado /opt/ganiza/.env no servidor (valores não exibidos)"
 }
@@ -121,6 +121,7 @@ umask 022
 id ganiza >/dev/null 2>&1 || useradd --system --home-dir /opt/ganiza --shell /usr/sbin/nologin ganiza
 rel="/opt/ganiza-releases/$SHA"
 mkdir -p /opt/ganiza-releases /opt/ganiza
+chmod 755 /opt/ganiza /opt/ganiza-releases
 rm -rf "$rel.tmp"
 mkdir -p "$rel.tmp"
 tar -xzf "/tmp/ganiza-$SHA.tar.gz" -C "$rel.tmp"
