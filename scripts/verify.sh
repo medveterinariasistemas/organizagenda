@@ -10,7 +10,11 @@ case "${1:---help}" in
       exit 1
     fi
     for script in scripts/*.sh deploy/*.sh deploy/postgres/*.sh; do
-      sh -n "$script"
+      # Scripts com shebang de bash (ex.: deploy/deploy-vps.sh) são checados com bash.
+      case "$(head -n 1 "$script")" in
+        *bash*) bash -n "$script" ;;
+        *) sh -n "$script" ;;
+      esac
     done
     python3 -B -m unittest discover -s deploy -p 'test_*.py'
     python3 -B -m unittest discover -s scripts -p 'test_*.py'
