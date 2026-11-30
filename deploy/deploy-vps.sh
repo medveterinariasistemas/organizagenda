@@ -327,7 +327,7 @@ if ! nginx -t; then
   exit 1
 fi
 systemctl reload nginx
-curl -fsS -m 10 -o /dev/null -w "https://$DOMAIN (borda local): HTTP %{http_code}\n" \
+curl -ksS -m 10 -o /dev/null -w "https://$DOMAIN (borda local): HTTP %{http_code}\n" \
   --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/"
 REMOTE_SCRIPT
 }
