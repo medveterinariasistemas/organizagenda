@@ -47,8 +47,9 @@ release_sha() {
     echo "$SHA"
     return
   fi
+  # FETCH_HEAD: funciona mesmo em clones sem a referência origin/main.
   git -C "$ROOT" fetch -q origin main
-  git -C "$ROOT" rev-parse origin/main
+  git -C "$ROOT" rev-parse FETCH_HEAD
 }
 
 phase_build() {
