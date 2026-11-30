@@ -1279,3 +1279,10 @@ a.environment-label { text-decoration: none; }
 
 /* Cadastro rápido de cliente dentro do agendamento */
 .quick-client { display: grid; gap: .75rem; padding: .875rem; border: 1px solid var(--color-line); border-radius: .75rem; background: var(--gray-25); }
+
+/* Área da organizadora vista pela responsável */
+.organizer-only-card { display: grid; gap: .875rem; max-width: 44rem; padding: 1.5rem; border: 1px solid var(--color-line); border-radius: var(--radius); background: var(--color-white); }
+.organizer-only-card h3 { margin: 0; }
+.organizer-only-card p, .organizer-only-card ul { margin: 0; color: var(--gray-700); }
+.organizer-only-card ul { padding-left: 1.1rem; display: grid; gap: .35rem; }
+.organizer-only-icon { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 999px; background: var(--brand-50); color: var(--brand-700); }

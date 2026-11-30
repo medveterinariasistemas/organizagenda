@@ -337,6 +337,14 @@ func TestIdentityHTTPProvisioningAndRevocation(t *testing.T) {
 	request(owner, "GET", segmentsPath+"?inactive_days=7&inactive_days=8", "", nil, 422, nil)
 	request(admin, "GET", segmentsPath, "", nil, 404, nil)
 	indicatorsPath := "/api/v1/businesses/" + businessRecord.ID + "/indicators"
+	// CRM, campanhas, reativação, WhatsApp e lembretes: só a organizadora de agendas.
+	for _, path := range []string{"/indicators?from=" + date + "&to=" + nextDate, "/campaigns", "/reactivation-rule", "/whatsapp-channel", "/message-templates", "/reminder-settings"} {
+		request(owner, "GET", "/api/v1/businesses/"+businessRecord.ID+path, "", nil, 403, nil)
+	}
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO business_memberships(id,business_id,account_id,role) VALUES($1,$2,$3,'organizer')`,
+		httpapi.NewID(), businessRecord.ID, ownerSession.Account.ID); err != nil {
+		t.Fatal(err)
+	}
 	var indicators crm.Indicators
 	request(owner, "GET", indicatorsPath+"?from="+date+"&to="+nextDate, "", nil, 200, &indicators)
 	if indicators.Counts.Canceled != 1 || indicators.Counts.Completed != 0 || indicators.Services == nil || len(indicators.Services) != 0 || indicators.Timezone != "America/Sao_Paulo" {
@@ -461,11 +469,11 @@ func TestIdentityHTTPProvisioningAndRevocation(t *testing.T) {
 	request(owner, "GET", reminderPath, "", nil, 200, nil)
 	request(admin, "GET", reminderPath, "", nil, 404, nil)
 	func() {
-		if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET role='organizer' WHERE business_id=$1 AND account_id=$2", businessRecord.ID, ownerSession.Account.ID); err != nil {
+		if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET active=false WHERE business_id=$1 AND account_id=$2 AND role='owner'", businessRecord.ID, ownerSession.Account.ID); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
-			if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET role='owner' WHERE business_id=$1 AND account_id=$2", businessRecord.ID, ownerSession.Account.ID); err != nil {
+			if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET active=true WHERE business_id=$1 AND account_id=$2 AND role='owner'", businessRecord.ID, ownerSession.Account.ID); err != nil {
 				t.Fatal(err)
 			}
 		}()
@@ -475,7 +483,6 @@ func TestIdentityHTTPProvisioningAndRevocation(t *testing.T) {
 			t.Fatal("HTTP workspace retained a revoked owner role")
 		}
 		request(owner, "GET", reminderPath, "", nil, 200, nil)
-		request(owner, "PUT", reminderPath, ownerSession.CSRFToken, reminderInput, 404, nil)
 	}()
 	reminderInput.Enabled = false
 	reminderInput.ExpectedVersion = &reminderSettings.Version
@@ -551,12 +558,12 @@ func TestIdentityHTTPProvisioningAndRevocation(t *testing.T) {
 	request(owner, "GET", messagePath+"/"+reminderMessageID+"/attempts?client_id="+clientRecord.ID, "", nil, 422, nil)
 	request(admin, "GET", messagePath, "", nil, 404, nil)
 	request(admin, "GET", messagePath+"/"+reminderMessageID+"/attempts", "", nil, 404, nil)
-	if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET role='organizer' WHERE business_id=$1 AND account_id=$2", businessRecord.ID, ownerSession.Account.ID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET active=false WHERE business_id=$1 AND account_id=$2 AND role='owner'", businessRecord.ID, ownerSession.Account.ID); err != nil {
 		t.Fatal(err)
 	}
 	request(owner, "GET", messagePath, "", nil, 200, nil)
 	request(owner, "GET", messagePath+"/"+reminderMessageID+"/attempts", "", nil, 200, nil)
-	if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET role='owner' WHERE business_id=$1 AND account_id=$2", businessRecord.ID, ownerSession.Account.ID); err != nil {
+	if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET active=true WHERE business_id=$1 AND account_id=$2 AND role='owner'", businessRecord.ID, ownerSession.Account.ID); err != nil {
 		t.Fatal(err)
 	}
 	request(admin, "GET", consentPath, "", nil, 404, nil)
@@ -566,6 +573,10 @@ func TestIdentityHTTPProvisioningAndRevocation(t *testing.T) {
 		identity.AccountInput{Name: "Not allowed", Login: "unauthorized"}, 403, nil)
 	request(admin, "DELETE", "/api/v1/admin/memberships/"+membership.ID, session.CSRFToken,
 		map[string]int64{"expected_version": membership.Version}, 204, nil)
+	// O papel extra de organizadora, dado acima para as rotas de CRM, sai junto.
+	if _, err := db.Pool.Exec(ctx, "UPDATE business_memberships SET active=false WHERE business_id=$1 AND account_id=$2 AND role='organizer'", businessRecord.ID, ownerSession.Account.ID); err != nil {
+		t.Fatal(err)
+	}
 	request(owner, "GET", messagePath, "", nil, 404, nil)
 	request(owner, "GET", messagePath+"/"+reminderMessageID+"/attempts", "", nil, 404, nil)
 	request(owner, "GET", "/api/v1/businesses", "", nil, 200, &workspaces)

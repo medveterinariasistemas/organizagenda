@@ -99,11 +99,8 @@ func (s *Service) lockDispatch(ctx context.Context, tx pgx.Tx, claim jobs.Job, n
 	if err != nil {
 		return scope, err
 	}
-	roles := []business.Role{}
-	if appointmentMessage(initial.Kind) {
-		roles = append(roles, business.Owner)
-	}
-	if err := business.RequireAccess(ctx, tx, initial.AuthorizerID, claim.BusinessID, roles...); err != nil {
+	// Lembretes, confirmações e campanhas valem enquanto quem autorizou continuar vinculada ao negócio.
+	if err := business.RequireAccess(ctx, tx, initial.AuthorizerID, claim.BusinessID); err != nil {
 		if !errors.Is(err, business.ErrNotFound) {
 			return scope, err
 		}

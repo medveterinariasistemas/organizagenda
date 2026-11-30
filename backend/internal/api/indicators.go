@@ -9,7 +9,7 @@ import (
 )
 
 func (a *API) registerIndicators(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/businesses/{business_id}/indicators", a.protect(false, false, a.getIndicators))
+	mux.Handle("GET /api/v1/businesses/{business_id}/indicators", a.protect(false, false, a.organizer(a.getIndicators)))
 }
 
 func (a *API) getIndicators(w http.ResponseWriter, r *http.Request, session identity.Session) {

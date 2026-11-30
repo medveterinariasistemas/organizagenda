@@ -17,8 +17,10 @@ import (
 )
 
 var (
-	ErrInvalidInput    = errors.New("invalid business input")
-	ErrNotFound        = errors.New("business or assignment not found")
+	ErrInvalidInput = errors.New("invalid business input")
+	ErrNotFound     = errors.New("business or assignment not found")
+	// ErrOrganizerOnly: a conta tem vínculo com o negócio, mas a área é operada só pela organizadora de agendas.
+	ErrOrganizerOnly   = errors.New("area operated only by the business organizer")
 	ErrVersionConflict = errors.New("record changed")
 	ErrAlreadyAssigned = errors.New("account already assigned")
 )

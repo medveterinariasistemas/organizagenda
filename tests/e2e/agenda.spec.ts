@@ -50,9 +50,10 @@ test('daily agenda uses real dates, professional filters and isolated business d
   } else {
     await expect(navigation.getByRole('link', { name: 'Agenda', exact: true })).toBeVisible()
     await expect(navigation.getByRole('link', { name: 'Clientes', exact: true })).toBeVisible()
-    // A organizadora cuida da equipe, dos serviços e dos horários; comunicações são da responsável.
+    // A organizadora cuida da equipe, dos serviços e dos horários, e opera o CRM (comunicações incluídas).
     await expect(navigation.getByRole('link', { name: 'Equipe', exact: true })).toBeVisible()
-    await expect(navigation.getByRole('link', { name: 'Comunicações', exact: true })).toHaveCount(0)
+    await expect(navigation.getByRole('link', { name: 'Comunicações', exact: true })).toBeVisible()
+    await expect(navigation.getByRole('link', { name: 'Financeiro', exact: true })).toHaveCount(0)
   }
   const agendaControls = [page.getByLabel('Data da agenda'), page.getByLabel('Filtrar profissional'),
     page.getByRole('button', { name: 'Novo agendamento', exact: true })]

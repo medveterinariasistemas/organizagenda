@@ -9,11 +9,11 @@ import (
 )
 
 func (a *API) registerCampaigns(mux *http.ServeMux) {
-	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns/preview", a.protect(false, false, a.previewCampaign))
-	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns", a.protect(false, false, a.createCampaign))
-	mux.Handle("GET /api/v1/businesses/{business_id}/campaigns", a.protect(false, false, a.listCampaigns))
-	mux.Handle("GET /api/v1/businesses/{business_id}/campaigns/{id}", a.protect(false, false, a.getCampaign))
-	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns/{id}/cancel", a.protect(false, false, a.cancelCampaign))
+	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns/preview", a.protect(false, false, a.organizer(a.previewCampaign)))
+	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns", a.protect(false, false, a.organizer(a.createCampaign)))
+	mux.Handle("GET /api/v1/businesses/{business_id}/campaigns", a.protect(false, false, a.organizer(a.listCampaigns)))
+	mux.Handle("GET /api/v1/businesses/{business_id}/campaigns/{id}", a.protect(false, false, a.organizer(a.getCampaign)))
+	mux.Handle("POST /api/v1/businesses/{business_id}/campaigns/{id}/cancel", a.protect(false, false, a.organizer(a.cancelCampaign)))
 }
 
 func (a *API) previewCampaign(w http.ResponseWriter, r *http.Request, session identity.Session) {

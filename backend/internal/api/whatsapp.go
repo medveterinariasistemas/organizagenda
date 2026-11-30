@@ -9,8 +9,8 @@ import (
 )
 
 func (a *API) registerWhatsApp(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/businesses/{business_id}/whatsapp-channel", a.protect(false, false, a.getWhatsAppChannel))
-	mux.Handle("GET /api/v1/businesses/{business_id}/message-templates", a.protect(false, false, a.listMessageTemplates))
+	mux.Handle("GET /api/v1/businesses/{business_id}/whatsapp-channel", a.protect(false, false, a.organizer(a.getWhatsAppChannel)))
+	mux.Handle("GET /api/v1/businesses/{business_id}/message-templates", a.protect(false, false, a.organizer(a.listMessageTemplates)))
 }
 
 func (a *API) getWhatsAppChannel(w http.ResponseWriter, r *http.Request, session identity.Session) {

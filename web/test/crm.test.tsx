@@ -18,7 +18,7 @@ const noHistory = { ...client, id: sid, name: 'Eva', has_completed_attendance: f
 const counts = { scheduled: 2, confirmed: 1, completed: 3, canceled: 4, no_show: 5 }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'crm-unit' } })
 type Handler = (url: URL) => Response | undefined
-function mount(handler: Handler = () => undefined, route = 'crm', role: 'owner' | 'organizer' = 'owner') {
+function mount(handler: Handler = () => undefined, route = 'crm', role: 'owner' | 'organizer' = 'organizer') {
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = new URL(String(input))
     const result = handler(url); if (result) return result
@@ -64,7 +64,13 @@ describe('CRM guards', () => {
   })
 })
 describe('CRM and operational indicators', () => {
-  it.each(['owner', 'organizer'] as const)('shows a completed visit to the %s without inferring either WhatsApp permission', async role => {
+  it('shows the owner the organizer area instead of CRM data', async () => {
+    const fetch = mount(() => undefined, 'crm', 'owner')
+    expect(await screen.findByText(/CRM, campanhas e WhatsApp ficam com a organizadora/)).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Com a organizadora' })).toHaveAttribute('aria-current', 'page')
+    expect(fetch.mock.calls.some(([input]) => /client-segments|indicators/.test(String(input)))).toBe(false)
+  })
+  it.each(['organizer'] as const)('shows a completed visit to the %s without inferring either WhatsApp permission', async role => {
     const fetch = mount(() => undefined, 'crm', role)
     fireEvent.click(await screen.findByRole('button', { name: 'Ver perfil de Lia' }))
     const profile = await screen.findByRole('region', { name: 'Perfil da cliente' })

@@ -9,8 +9,8 @@ import (
 )
 
 func (a *API) registerReminders(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/businesses/{business_id}/reminder-settings", a.protect(false, false, a.getReminderSettings))
-	mux.Handle("PUT /api/v1/businesses/{business_id}/reminder-settings", a.protect(false, false, a.putReminderSettings))
+	mux.Handle("GET /api/v1/businesses/{business_id}/reminder-settings", a.protect(false, false, a.organizer(a.getReminderSettings)))
+	mux.Handle("PUT /api/v1/businesses/{business_id}/reminder-settings", a.protect(false, false, a.organizer(a.putReminderSettings)))
 }
 
 func (a *API) getReminderSettings(w http.ResponseWriter, r *http.Request, session identity.Session) {

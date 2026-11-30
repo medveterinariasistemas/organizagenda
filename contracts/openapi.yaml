@@ -3513,7 +3513,9 @@ components:
             invalid_idempotency, idempotency_conflict, availability_conflict,
             appointment_conflict, unavailable_time, appointment_state_conflict,
             rate_limited, internal_error, duplicate_login, invitation_state_conflict,
-            already_member, opening_taken, account_not_found, email_not_confirmed.
+            already_member, opening_taken, account_not_found, email_not_confirmed,
+            organizer_only (CRM, campanhas, reativacao, WhatsApp e lembretes sao operados
+            so pela organizadora de agendas do negocio).
         detail: {type: string}
         request_id: {type: string}
         field_errors:

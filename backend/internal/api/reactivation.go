@@ -9,8 +9,8 @@ import (
 )
 
 func (a *API) registerReactivation(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/businesses/{business_id}/reactivation-rule", a.protect(false, false, a.getReactivationRule))
-	mux.Handle("PUT /api/v1/businesses/{business_id}/reactivation-rule", a.protect(false, false, a.putReactivationRule))
+	mux.Handle("GET /api/v1/businesses/{business_id}/reactivation-rule", a.protect(false, false, a.organizer(a.getReactivationRule)))
+	mux.Handle("PUT /api/v1/businesses/{business_id}/reactivation-rule", a.protect(false, false, a.organizer(a.putReactivationRule)))
 }
 
 func (a *API) getReactivationRule(w http.ResponseWriter, r *http.Request, session identity.Session) {

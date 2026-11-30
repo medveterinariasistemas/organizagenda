@@ -129,6 +129,8 @@ export function ClientProfile({ business, session, initial, saved, close, layout
   const location = useLocation()
   const cache = useQueryClient()
   const prefix = businessQueryKey({ sessionKey: session.id, businessId: business.id }, 'clients')
+  // O histórico de comunicações é área da organizadora de agendas.
+  const organizes = 'roles' in business && Array.isArray(business.roles) && business.roles.includes('organizer')
   const [current, setCurrent] = useState(initial)
   const [name, setName] = useState(initial?.name ?? '')
   const [phone, setPhone] = useState(initial?.phone ?? '')
@@ -198,12 +200,12 @@ export function ClientProfile({ business, session, initial, saved, close, layout
     </header> : <header className="client-profile-bar">
       <h2 ref={heading} tabIndex={-1}>{title}</h2>
       <div className="client-profile-actions">
-        {current && <Link className="client-messages-link" to={messages}>Consultar comunicações</Link>}
+        {current && organizes && <Link className="client-messages-link" to={messages}>Consultar comunicações</Link>}
         <button type="button" disabled={pending} onClick={close}>Fechar perfil</button>
         <button type="submit" form={formId} className="primary-button" disabled={pending || needsReview}>{saveLabel}</button>
       </div>
     </header>}
-    {layout === 'page' && current && <p className="client-page-secondary">
+    {layout === 'page' && current && organizes && <p className="client-page-secondary">
       <Link className="client-messages-link" to={messages}>Consultar comunicações</Link>
     </p>}
     {error !== undefined && <Failure error={error} />}

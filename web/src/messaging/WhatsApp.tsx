@@ -89,12 +89,12 @@ export function WhatsApp(context: Context) {
         <>
           {settings.data ? <p>Configuração atual: <strong>{settings.data.enabled ? 'ativada' : 'desativada'}</strong> · {leadText(settings.data.lead_minutes)} antes do horário.</p> :
             <p>Lembretes ainda não configurados.</p>}
-          {business.roles.includes('owner') ? <ReminderEditor {...context} current={settings.data} channel={channel.isError ? null : channel.data ?? null}
+          {business.roles.includes('organizer') ? <ReminderEditor {...context} current={settings.data} channel={channel.isError ? null : channel.data ?? null}
             templates={templates.isError ? [] : templates.data ?? []} review={async () => {
               const result = await settings.refetch()
               if (!result.isSuccess) throw result.error
               return result.data
-            }} /> : <p className="notice">Somente a responsável pode configurar lembretes. Como organizadora, você pode consultar a configuração.</p>}
+            }} /> : <p className="notice">Somente a organizadora de agendas configura lembretes.</p>}
         </>}
     </section>
   </section>

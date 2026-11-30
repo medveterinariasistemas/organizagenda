@@ -117,6 +117,18 @@ func (a *API) protect(allowPending, administrator bool, next authenticatedHandle
 	})
 }
 
+// organizer restringe a rota à organizadora de agendas do negócio (CRM, campanhas,
+// reativação, WhatsApp e lembretes automáticos).
+func (a *API) organizer(next authenticatedHandler) authenticatedHandler {
+	return func(w http.ResponseWriter, r *http.Request, session identity.Session) {
+		if err := business.RequireOrganizer(r.Context(), a.db, session.Account.ID, r.PathValue("business_id")); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		next(w, r, session)
+	}
+}
+
 func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var validation *scheduling.ValidationError
 	if errors.As(err, &validation) {
@@ -205,6 +217,8 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status, code = http.StatusConflict, "appointment_conflict"
 	case errors.Is(err, scheduling.ErrStateConflict):
 		status, code = http.StatusConflict, "appointment_state_conflict"
+	case errors.Is(err, business.ErrOrganizerOnly):
+		status, code = http.StatusForbidden, "organizer_only"
 	case errors.Is(err, identity.ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
 	case errors.Is(err, business.ErrNotFound), errors.Is(err, identity.ErrNotFound), errors.Is(err, catalog.ErrNotFound), errors.Is(err, crm.ErrNotFound), errors.Is(err, scheduling.ErrNotFound):

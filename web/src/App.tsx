@@ -19,6 +19,7 @@ import { Campaigns } from './messaging/Campaigns'
 import { Reactivation } from './messaging/Reactivation'
 import { Messages } from './messaging/Messages'
 import { BookingLink } from './booking/BookingLink'
+import { OrganizerOnly } from './growth/OrganizerOnly'
 import { getOverview, type BusinessOverview } from './api/overview'
 import { nextLabel } from './format'
 import { Icon, type IconName } from './components/Icon'
@@ -321,6 +322,8 @@ function Workspace({ businesses, session, catalogKind, availability = false, cli
   if (!business) return <EmptyState title="Negócio não disponível"><p>O negócio não foi encontrado entre seus vínculos ativos.</p><Link to="/">Voltar aos meus negócios</Link></EmptyState>
   if (ready !== businessId) return <PendingState label="Preparando contexto do negócio…" />
   const manages = business.roles.includes('owner')
+  // CRM, campanhas, reativação, comunicações e WhatsApp são trabalho da organizadora de agendas.
+  const organizes = business.roles.includes('organizer')
   const onAgenda = !catalogKind && !availability && !clients && !crm && !whatsapp && !campaigns && !reactivation && !messages && !booking && !prospecting && !results && !report && !waitlist && !finance
   const work = [
     { path: 'agenda', label: 'Agenda', icon: 'calendar' as const, active: onAgenda },
@@ -335,20 +338,23 @@ function Workspace({ businesses, session, catalogKind, availability = false, cli
     { path: 'services', label: 'Serviços', icon: 'scissors' as const, active: catalogKind === 'services' },
     { path: 'availability', label: 'Disponibilidade', icon: 'clock' as const, active: availability },
     { path: 'booking', label: 'Link de agendamento', icon: 'link' as const, active: booking },
-    { path: 'campaigns', label: 'Campanhas', icon: 'campaign' as const, active: campaigns },
-    { path: 'whatsapp', label: 'WhatsApp', icon: 'message' as const, active: whatsapp },
   ]
-  const moreItems = [
+  const crmItems = [
     { path: 'crm', label: 'CRM e indicadores', icon: 'chart' as const, active: crm },
+    { path: 'campaigns', label: 'Campanhas', icon: 'campaign' as const, active: campaigns },
     { path: 'reactivation', label: 'Reativação', icon: 'refresh' as const, active: reactivation },
+    { path: 'whatsapp', label: 'WhatsApp', icon: 'message' as const, active: whatsapp },
     { path: 'messages', label: 'Comunicações', icon: 'history' as const, active: messages },
   ]
-  // A organizadora também cuida da equipe, dos serviços e dos horários; o restante é da responsável.
+  // A organizadora também cuida da equipe, dos serviços e dos horários; o restante do "Negócio" é da responsável.
   const shared = new Set(['team', 'services', 'availability'])
+  const crmArea = crm || campaigns || reactivation || whatsapp || messages
   const groups = [
     { label: 'Trabalho', items: work },
-    ...(manages ? [{ label: 'Negócio', items: businessItems }, { label: 'Mais', items: moreItems }]
-      : [{ label: 'Negócio', items: businessItems.filter(item => shared.has(item.path)) }]),
+    { label: 'Negócio', items: manages ? businessItems : businessItems.filter(item => shared.has(item.path)) },
+    // A responsável sem organizadora vê um único item, que explica e leva a contratar uma.
+    { label: 'CRM e marketing', items: organizes ? crmItems
+      : [{ path: 'crm', label: 'Com a organizadora', icon: 'lock' as const, active: crmArea }] },
   ]
   const link = (item: { path: string; label: string; icon: IconName; active: boolean }) => <Link key={item.path} to={`/businesses/${business.id}/${item.path}`} aria-current={item.active ? 'page' : undefined}>
     <Icon name={item.icon} /><span>{item.label}</span>{item.active && <span className="navigation-current" aria-hidden="true" />}
@@ -369,7 +375,7 @@ function Workspace({ businesses, session, catalogKind, availability = false, cli
       </nav>
     </aside>
     <div className="workspace-content">
-    {finance && manages ? <Finance key={`${session.id}:${business.id}:finance`} business={business} session={session} /> : finance ? <EmptyState title="Somente a responsável"><p>O financeiro do negócio é visto só pela responsável.</p></EmptyState> : waitlist ? <Waitlist key={`${session.id}:${business.id}:waitlist`} business={business} session={session} /> : report ? <OrganizerReportPage key={`${session.id}:${business.id}:report`} business={business} session={session} /> : prospecting ? <Leads key={`${session.id}:${business.id}:prospecting`} business={business} session={session} /> : results ? <OrganizerResults key={`${session.id}:${business.id}:results`} business={business} session={session} /> : booking ? <BookingLink key={`${session.id}:${business.id}:booking`} business={business} session={session} /> : messages ? <Messages key={`${session.id}:${business.id}:messages`} business={business} session={session} /> : reactivation ? <Reactivation key={`${session.id}:${business.id}:reactivation`} business={business} session={session} /> : campaigns ? <Campaigns key={`${session.id}:${business.id}:campaigns`} business={business} session={session} /> : whatsapp ? <WhatsApp key={`${session.id}:${business.id}:whatsapp`} business={business} session={session} /> : crm ? <CRM key={`${session.id}:${business.id}:crm`} business={business} session={session} /> : clients ? (clientId ? <ClientPage key={`${session.id}:${business.id}:client:${clientId}`} business={business} session={session} clientId={clientId} /> : <Clients key={`${session.id}:${business.id}:clients`} business={business} session={session} />) : availability ? <Availability key={`${session.id}:${business.id}:availability`} business={business} session={session} /> : catalogKind ? <Catalog key={`${session.id}:${business.id}:${catalogKind}`} kind={catalogKind} business={business} session={session} /> : <Agenda key={`${session.id}:${business.id}:agenda`} business={business} session={session} />}
+    {crmArea && !organizes ? <OrganizerOnly business={business} area={crmItems.find(item => item.active)?.label ?? 'CRM e marketing'} /> : finance && manages ? <Finance key={`${session.id}:${business.id}:finance`} business={business} session={session} /> : finance ? <EmptyState title="Somente a responsável"><p>O financeiro do negócio é visto só pela responsável.</p></EmptyState> : waitlist ? <Waitlist key={`${session.id}:${business.id}:waitlist`} business={business} session={session} /> : report ? <OrganizerReportPage key={`${session.id}:${business.id}:report`} business={business} session={session} /> : prospecting ? <Leads key={`${session.id}:${business.id}:prospecting`} business={business} session={session} /> : results ? <OrganizerResults key={`${session.id}:${business.id}:results`} business={business} session={session} /> : booking ? <BookingLink key={`${session.id}:${business.id}:booking`} business={business} session={session} /> : messages ? <Messages key={`${session.id}:${business.id}:messages`} business={business} session={session} /> : reactivation ? <Reactivation key={`${session.id}:${business.id}:reactivation`} business={business} session={session} /> : campaigns ? <Campaigns key={`${session.id}:${business.id}:campaigns`} business={business} session={session} /> : whatsapp ? <WhatsApp key={`${session.id}:${business.id}:whatsapp`} business={business} session={session} /> : crm ? <CRM key={`${session.id}:${business.id}:crm`} business={business} session={session} /> : clients ? (clientId ? <ClientPage key={`${session.id}:${business.id}:client:${clientId}`} business={business} session={session} clientId={clientId} /> : <Clients key={`${session.id}:${business.id}:clients`} business={business} session={session} />) : availability ? <Availability key={`${session.id}:${business.id}:availability`} business={business} session={session} /> : catalogKind ? <Catalog key={`${session.id}:${business.id}:${catalogKind}`} kind={catalogKind} business={business} session={session} /> : <Agenda key={`${session.id}:${business.id}:agenda`} business={business} session={session} />}
     </div>
   </section>
 }

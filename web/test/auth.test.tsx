@@ -110,13 +110,15 @@ describe('real identity navigation (mock network boundary only)', () => {
     expect(await screen.findByRole('heading', { name: 'Salão Aurora' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Agenda' })).toBeInTheDocument()
     const navigation = screen.getByRole('navigation', { name: 'Navegação do negócio' })
-    for (const group of ['Trabalho', 'Negócio', 'Mais']) expect(navigation).toHaveTextContent(group)
-    for (const item of ['Agenda', 'Clientes', 'Lista de espera', 'Prospecção', 'Resultados', 'Financeiro', 'Equipe', 'Serviços', 'Disponibilidade', 'Campanhas', 'WhatsApp', 'CRM e indicadores', 'Reativação', 'Comunicações']) {
+    for (const group of ['Trabalho', 'Negócio', 'CRM e marketing']) expect(navigation).toHaveTextContent(group)
+    for (const item of ['Agenda', 'Clientes', 'Lista de espera', 'Prospecção', 'Resultados', 'Financeiro', 'Equipe', 'Serviços', 'Disponibilidade', 'Link de agendamento', 'Com a organizadora']) {
       expect(navigation).toHaveTextContent(item)
     }
+    // CRM, campanhas, reativação, WhatsApp e comunicações são da organizadora de agendas.
+    for (const item of ['Campanhas', 'WhatsApp', 'CRM e indicadores', 'Reativação', 'Comunicações']) expect(navigation).not.toHaveTextContent(item)
     expect(screen.getByRole('link', { name: 'Agenda' })).toHaveAttribute('aria-current', 'page')
     expect(navigation.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
-    expect(navigation.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(16)
+    expect(navigation.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(12)
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
   })

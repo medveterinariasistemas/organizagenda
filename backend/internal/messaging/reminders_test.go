@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"organizagenda/internal/business"
 	"organizagenda/internal/catalog"
 	"organizagenda/internal/clock"
 	"organizagenda/internal/crm"
@@ -123,8 +122,10 @@ func testReminderPlanning(t *testing.T, database *testkit.Database, db *store.St
 				t.Fatal(err)
 			}
 		}()
-		if _, err := service.PutReminderSettings(ctx, ownerID, "", businessID, input); !errors.Is(err, business.ErrNotFound) {
-			t.Fatalf("organizer configured owner-only reminders: %v", err)
+		// O serviço aceita qualquer vínculo ativo; a rota HTTP é que limita à organizadora.
+		// Sem gravar nada: o modelo errado prova que passou da autorização.
+		if _, err := service.PutReminderSettings(ctx, ownerID, "", businessID, bad); !errors.Is(err, ErrTemplateUnavailable) {
+			t.Fatalf("linked organizer could not reach reminder validation: %v", err)
 		}
 	}()
 	func() {

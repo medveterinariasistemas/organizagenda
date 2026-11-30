@@ -66,6 +66,6 @@ export function SetupGuide({ business, session }: { business: Workspace; session
       {step.done ? <span><strong>{step.label}</strong><span className="visually-hidden"> (concluído)</span></span>
         : <Link to={step.to}><strong>{step.label}</strong><span>{step.hint}</span></Link>}
     </li>)}</ol>
-    <p className="setup-extra"><Icon name="mail" /><span>Quer ajuda com a agenda e o marketing? <Link to="/convites">Convide uma organizadora</Link> (opcional).</span></p>
+    <p className="setup-extra"><Icon name="mail" /><span>CRM, campanhas e lembretes pelo WhatsApp são feitos pela organizadora de agendas. <Link to="/convites">Convide uma organizadora</Link>.</span></p>
   </section>
 }

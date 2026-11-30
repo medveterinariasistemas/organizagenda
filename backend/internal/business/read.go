@@ -28,3 +28,22 @@ func View(ctx context.Context, db *store.Store, accountID, businessID string, qu
 	}
 	return query(tx)
 }
+
+// RequireOrganizer confirma que a conta é organizadora de agendas ativa do negócio.
+// CRM, campanhas, reativação e WhatsApp são operados só por ela: a responsável sem
+// esse papel recebe ErrOrganizerOnly (e quem não tem vínculo, ErrNotFound).
+func RequireOrganizer(ctx context.Context, db *store.Store, accountID, businessID string) error {
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	err = RequireAccess(ctx, tx, accountID, businessID, Organizer)
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if member := RequireAccess(ctx, tx, accountID, businessID); member != nil {
+		return member
+	}
+	return ErrOrganizerOnly
+}

@@ -76,7 +76,8 @@ func (s *Service) PutReminderSettings(ctx context.Context, actorID, requestID, b
 	}
 	var settings ReminderSettings
 	err := s.DB.Write(ctx, func(tx pgx.Tx) ([]store.AuditEvent, error) {
-		if err := business.RequireAccess(ctx, tx, actorID, businessID, business.Owner); err != nil {
+		// Quem configura é decidido na rota (só a organizadora de agendas); aqui basta o vínculo ativo.
+		if err := business.RequireAccess(ctx, tx, actorID, businessID); err != nil {
 			return nil, err
 		}
 		if _, err := loadPurposeTemplateState(ctx, tx, businessID, input.TemplateID, Reminder, input.Enabled); err != nil {
@@ -197,7 +198,7 @@ func (s *Service) ProcessReminderPlanning(ctx context.Context, claim jobs.Job, l
 		if err != nil {
 			return nil, err
 		}
-		if err := business.RequireAccess(ctx, tx, initial.AuthorizerID, claim.BusinessID, business.Owner); err != nil {
+		if err := business.RequireAccess(ctx, tx, initial.AuthorizerID, claim.BusinessID); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, "SELECT id FROM whatsapp_channels WHERE business_id=$1 FOR SHARE", claim.BusinessID); err != nil {

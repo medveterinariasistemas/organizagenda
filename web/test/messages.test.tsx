@@ -32,7 +32,7 @@ function mount(handler: Handler = () => undefined, path = `/businesses/${bid}/me
     const result = handler(url, options); if (result) return result
     if (url.pathname.endsWith('/me')) return json({ id: sid, csrf_token: 'csrf', expires_at: '2099-01-01T00:00:00Z',
       account: { id: sid, name: 'Ana', login: 'ana', active: true, administrator: false, password_change_required: false, version: 1 } })
-    if (url.pathname === '/api/v1/businesses') return json({ items: [{ ...business, roles }, { ...business, id: other, name: 'Outro', roles: ['owner'] }] })
+    if (url.pathname === '/api/v1/businesses') return json({ items: [{ ...business, roles }, { ...business, id: other, name: 'Outro', roles: ['organizer'] }] })
     if (url.pathname.endsWith('/clients')) return json({ items: [{ id: cid, business_id: bid, name: 'Bia', version: 1, destination_version: 1 }] })
     if (url.pathname.endsWith('/campaigns')) return json({ items: [] })
     if (url.pathname.endsWith('/attempts')) return json({ items: [attempt] })
@@ -172,7 +172,7 @@ describe('communication history', () => {
     expect(screen.getByText(/Aceite: resultado desconhecido.*Entrega: não confirmada/)).toBeVisible()
     expect(screen.queryByRole('button', { name: /reenviar/i })).not.toBeInTheDocument()
     expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true)
-    expect(screen.queryByRole('link', { name: 'Comunicações' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Comunicações' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('article', { name: `Comunicação ${mid}` })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Agenda' })).not.toHaveAttribute('aria-current')
   })
@@ -215,7 +215,7 @@ describe('communication history', () => {
     expect(fetch.mock.calls.filter(([url]) => String(url).includes('/messages?')).length).toBe(1)
   })
   it('clears a deep-link filter when returning to the general history navigation', async () => {
-    const { fetch } = mount(() => undefined, `/businesses/${bid}/messages?appointment_id=${aid}`, ['owner'])
+    const { fetch } = mount(() => undefined, `/businesses/${bid}/messages?appointment_id=${aid}`, ['organizer'])
     await ready()
     expect(screen.getByLabelText('ID do agendamento')).toHaveValue(aid)
     fireEvent.click(screen.getByRole('link', { name: 'Comunicações' }))

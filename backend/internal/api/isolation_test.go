@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -191,7 +192,7 @@ func isolationRoutes() []isolationRoute {
 			return messaging.ReactivationInput{Enabled: false, InactiveDays: 30, TemplateID: g.scope.campaign, ExpectedVersion: new(g.reactivation)}
 		}},
 		{pattern: "GET " + root + "/reminder-settings", status: 200},
-		{pattern: "PUT " + root + "/reminder-settings", status: 200, ownerOnly: true, input: func(g isolationGraph) any {
+		{pattern: "PUT " + root + "/reminder-settings", status: 200, input: func(g isolationGraph) any {
 			return messaging.ReminderInput{Enabled: false, LeadMinutes: 60, TemplateID: g.scope.reminder, ExpectedVersion: new(g.reminder)}
 		}},
 		// Sem preço no serviço da fixture: 409 no_deposit prova acesso autorizado sem efeitos.
@@ -504,6 +505,11 @@ func TestBusinessIsolationAcrossEveryHTTPRoute(t *testing.T) {
 		if _, err := businesses.Assign(ctx, admin.ID, "", record.ID, owners[index].session.Account.ID, business.Owner); err != nil {
 			t.Fatal(err)
 		}
+		// CRM, campanhas, reativação e WhatsApp são da organizadora: a conta aqui acumula os dois papéis
+		// para exercitar todas as rotas; a restrição em si é testada em TestOrganizerOnlyAreas.
+		if _, err := businesses.Assign(ctx, admin.ID, "", record.ID, owners[index].session.Account.ID, business.Organizer); err != nil {
+			t.Fatal(err)
+		}
 		scope := isolationScope{business: record, owner: owners[index], campaign: httpapi.NewID(), reminder: httpapi.NewID()}
 		channel := httpapi.NewID()
 		if _, err := database.Migrator.Exec(ctx, `INSERT INTO whatsapp_channels
@@ -582,12 +588,13 @@ func TestBusinessIsolationAcrossEveryHTTPRoute(t *testing.T) {
 			if len(workspaces.Items) != 1 || workspaces.Items[0].ID != scopes[entry.scope].business.ID {
 				t.Fatal("workspace selector crossed active assignments")
 			}
-			role := business.Owner
+			// As responsáveis deste teste também são organizadoras do próprio negócio (veja a montagem).
+			want := []business.Role{business.Organizer, business.Owner}
 			if entry.name == "linked-organizer" {
-				role = business.Organizer
+				want = []business.Role{business.Organizer}
 			}
-			if len(workspaces.Items[0].Roles) != 1 || workspaces.Items[0].Roles[0] != role {
-				t.Fatal("workspace selector misrepresented the current business role")
+			if !slices.Equal(workspaces.Items[0].Roles, want) {
+				t.Fatalf("workspace selector misrepresented the current business roles: %v", workspaces.Items[0].Roles)
 			}
 			for _, route := range routes {
 				t.Run(route.pattern, func(t *testing.T) {

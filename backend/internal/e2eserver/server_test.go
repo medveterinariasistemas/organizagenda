@@ -177,6 +177,12 @@ func runBrowserIdentity(t *testing.T, spec string) {
 		if _, err := businesses.Assign(ctx, admin.ID, "", workspace.ID, owner.Account.ID, role); err != nil {
 			t.Fatal("cannot assign browser membership")
 		}
+		// Campanhas e comunicações são operadas pela organizadora: a conta destas specs acumula os dois papéis.
+		if spec == "campaigns.spec.ts" || spec == "communications.spec.ts" {
+			if _, err := businesses.Assign(ctx, admin.ID, "", workspace.ID, owner.Account.ID, business.Organizer); err != nil {
+				t.Fatal("cannot assign browser organizer membership")
+			}
+		}
 		entry := browserFixture{
 			Login: owner.Account.Login, Name: owner.Account.Name, InitialPassword: owner.InitialPassword, NextPassword: rand.Text(),
 			AdminLogin: administrator.Account.Login, AdminName: administrator.Account.Name, AdminPassword: adminPassword,

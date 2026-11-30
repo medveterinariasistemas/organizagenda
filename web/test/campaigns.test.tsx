@@ -120,7 +120,7 @@ describe('scheduled campaign workspace', () => {
     expect(JSON.parse(String(command[1]?.body))).toEqual({ template_id: tid, send_at: instant, audience: { mode: 'segment', history: 'all' } })
     expect(new Headers(command[1]?.headers).get('X-CSRF-Token')).toBe('csrf')
     expect(new Headers(command[1]?.headers).get('Idempotency-Key')).toMatch(/^[0-9a-f-]{36}$/)
-    expect(screen.queryByRole('link', { name: 'Campanhas' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Campanhas' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('heading', { name: 'Campanhas agendadas' })).toBeVisible()
     expect(screen.getByRole('link', { name: 'Agenda' })).not.toHaveAttribute('aria-current')
   })
@@ -299,7 +299,7 @@ describe('scheduled campaign workspace', () => {
     let signal: AbortSignal | undefined, finish: ((value: Response) => void) | undefined
     mount((url, init) => {
       if (url.pathname === '/api/v1/businesses') return json({ items: [
-        { ...business, roles: ['owner'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['owner'] },
+        { ...business, roles: ['organizer'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['organizer'] },
       ] })
       if (url.pathname.endsWith('/campaigns') && init.method === 'POST') {
         signal = init.signal ?? undefined; return new Promise<Response>(resolve => { finish = resolve })

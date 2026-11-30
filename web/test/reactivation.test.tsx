@@ -59,7 +59,7 @@ describe('reactivation configuration', () => {
       }
       if (['/clients', '/campaigns', '/messages'].some(path => url.pathname.endsWith(path))) return json({ items: [] })
       return undefined
-    }, ['owner'])
+    }, ['organizer'])
     await ready()
     fireEvent.change(screen.getByLabelText('Dias de inatividade'), { target: { value: '45' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar reativação' }))
@@ -75,16 +75,15 @@ describe('reactivation configuration', () => {
     expect(fetch.mock.calls.every(([url]) => new URL(String(url)).origin === window.location.origin)).toBe(true)
   })
 
-  it.each([['owner'], ['organizer']])('allows the current %s role to configure and explains immutable cycles and shared frequency', async role => {
-    mount(() => undefined, [role])
+  it.each([['organizer'], ['owner', 'organizer']])('allows the current %s role to configure and explains immutable cycles and shared frequency', async (...roles) => {
+    mount(() => undefined, roles)
     await ready()
     expect(screen.getByRole('form', { name: 'Editar reativação' })).toBeVisible()
     expect(screen.getByText(/Quem nunca concluiu um atendimento não recebe/)).toBeVisible()
     expect(screen.getByText(/Só uma nova visita concluída libera outra/)).toBeVisible()
     expect(screen.getByText(/uma mensagem de marketing a cada 7 dias, somando reativação e campanhas/)).toBeVisible()
     expect(screen.getByText(/confere de novo autorização, número, canal e modelo/)).toBeVisible()
-    if (role === 'owner') expect(screen.getByRole('link', { name: 'Reativação' })).toHaveAttribute('aria-current', 'page')
-    else expect(screen.queryByRole('link', { name: 'Reativação' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Reativação' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Agenda' })).not.toHaveAttribute('aria-current')
   })
   it('has no implicit inactivity default and creates with CSRF and expected version zero', async () => {
@@ -254,7 +253,7 @@ describe('reactivation configuration', () => {
     let signal: AbortSignal | undefined, finish: ((response: Response) => void) | undefined
     mount((url, init) => {
       if (url.pathname === '/api/v1/businesses') return json({ items: [
-        { ...business, roles: ['organizer'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['owner'] },
+        { ...business, roles: ['organizer'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['organizer'] },
       ] })
       if (init.method === 'PUT') { signal = init.signal ?? undefined; return new Promise<Response>(resolve => { finish = resolve }) }
       if (url.pathname.includes(sid) && url.pathname.endsWith('/reactivation-rule')) return problem(409, 'reactivation_not_configured')

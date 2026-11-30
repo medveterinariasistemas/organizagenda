@@ -26,7 +26,7 @@ function problem(status: number, code: string) {
     { status, headers: { 'Content-Type': 'application/problem+json', 'X-Request-ID': 'messaging-test' } })
 }
 type Handler = (url: URL, init: RequestInit) => Response | Promise<Response> | undefined
-function mount(handler: Handler = () => undefined, roles = ['owner']) {
+function mount(handler: Handler = () => undefined, roles = ['organizer']) {
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(String(input))
     const result = handler(url, init ?? {})
@@ -99,14 +99,13 @@ describe('WhatsApp configuration workspace', () => {
     expect(screen.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: 'Agenda' })).not.toHaveAttribute('aria-current')
   })
-  it('lets organizers read settings without rendering a write form', async () => {
-    const fetch = mount(() => undefined, ['organizer'])
-    await screen.findByText(/Como organizadora, você pode consultar/)
-    expect(screen.getByText(/1 hora antes do horário/)).toHaveTextContent('Configuração atual: ativada · 1 hora antes do horário.')
-    expect(screen.queryByRole('form', { name: 'Editar lembretes' })).not.toBeInTheDocument()
-    expect(fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+  it('shows the owner the organizer area instead of the WhatsApp settings', async () => {
+    const fetch = mount(() => undefined, ['owner'])
+    await screen.findByText(/CRM, campanhas e WhatsApp ficam com a organizadora/)
+    expect(screen.getByRole('link', { name: 'Convidar uma organizadora' })).toHaveAttribute('href', '/convites')
+    expect(fetch.mock.calls.some(([input]) => /whatsapp-channel|reminder-settings|message-templates/.test(String(input)))).toBe(false)
   })
-  it('allows the responsible role even when another role is also assigned', async () => {
+  it('allows the organizer role even when another role is also assigned', async () => {
     mount(() => undefined, ['organizer', 'owner'])
     await screen.findByRole('form', { name: 'Editar lembretes' })
   })
@@ -253,7 +252,7 @@ describe('WhatsApp configuration workspace', () => {
     let finish: ((response: Response) => void) | undefined
     mount((url, init) => {
       if (url.pathname === '/api/v1/businesses') return json({ items: [
-        { ...business, roles: ['owner'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['owner'] },
+        { ...business, roles: ['organizer'] }, { ...business, id: sid, name: 'Outro negócio', roles: ['organizer'] },
       ] })
       if (init.method === 'PUT') { signal = init.signal ?? undefined; return new Promise<Response>(resolve => { finish = resolve }) }
       if (url.pathname.includes(sid) && url.pathname.endsWith('/whatsapp-channel')) return problem(409, 'whatsapp_not_configured')
