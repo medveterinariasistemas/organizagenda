@@ -43,14 +43,15 @@ func (a *API) getBookingLink(w http.ResponseWriter, r *http.Request, session ide
 
 func (a *API) setBookingLink(w http.ResponseWriter, r *http.Request, session identity.Session) {
 	var input struct {
-		Enabled     bool `json:"enabled"`
-		Regenerate  bool `json:"regenerate"`
-		CutoffHours *int `json:"cutoff_hours"`
+		Enabled      bool    `json:"enabled"`
+		Regenerate   bool    `json:"regenerate"`
+		CutoffHours  *int    `json:"cutoff_hours"`
+		ContactPhone *string `json:"contact_phone"`
 	}
 	if !httpapi.DecodeJSON(w, r, &input) {
 		return
 	}
-	result, err := a.scheduling.SetBookingSettings(r.Context(), session.Account.ID, httpapi.RequestID(r.Context()), r.PathValue("business_id"), input.Enabled, input.Regenerate, input.CutoffHours)
+	result, err := a.scheduling.SetBookingSettings(r.Context(), session.Account.ID, httpapi.RequestID(r.Context()), r.PathValue("business_id"), input.Enabled, input.Regenerate, input.CutoffHours, input.ContactPhone)
 	if err != nil {
 		a.fail(w, r, err)
 		return

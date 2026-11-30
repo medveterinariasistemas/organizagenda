@@ -12,6 +12,23 @@ export function formatPhone(value: string | undefined | null): string {
   return value
 }
 
+/** Aceita "(27) 99800-1234" e assume +55 quando não há código do país. */
+export function publicPhone(input: string) {
+  const trimmed = input.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('+')) return trimmed
+  const digits = trimmed.replace(/\D/g, '')
+  return digits ? `+55${digits}` : trimmed
+}
+
+/** Telefone digitado: brasileiro com DDD (10 ou 11 dígitos) ou internacional com +. */
+export function isPhoneInput(input: string) {
+  const trimmed = input.trim()
+  const digits = trimmed.replace(/\D/g, '')
+  if (trimmed.startsWith('+')) return /^\+[1-9][0-9]{7,14}$/.test(trimmed.replace(/[\s().-]/g, ''))
+  return /^[\d\s().-]+$/.test(trimmed) && (digits.length === 10 || digits.length === 11)
+}
+
 const money = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
 /** Centavos → "R$ 1.234,56". */
 export function formatMoney(cents: number): string {

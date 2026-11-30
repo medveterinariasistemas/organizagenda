@@ -8,7 +8,8 @@ import { EmptyState, ErrorState, PendingState } from '../components/feedback'
 import { Form, InputField, SubmitButton } from '../components/form'
 import { Icon } from '../components/Icon'
 import { Logo } from '../brand/Logo'
-import { formatMoney } from '../format'
+import { formatMoney, publicPhone } from '../format'
+import { ContactBusiness } from './ContactBusiness'
 
 function addDays(date: string, days: number) {
   const value = new Date(`${date}T12:00:00Z`)
@@ -18,15 +19,6 @@ function addDays(date: string, days: number) {
 const weekday = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', timeZone: 'UTC' })
 const dayMonth = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: 'short', timeZone: 'UTC' })
 const longDay = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
-
-/** Aceita "(27) 99800-1234" e assume +55 quando não há código do país. */
-export function publicPhone(input: string) {
-  const trimmed = input.trim()
-  if (!trimmed) return ''
-  if (trimmed.startsWith('+')) return trimmed
-  const digits = trimmed.replace(/\D/g, '')
-  return digits ? `+55${digits}` : trimmed
-}
 
 /** Opção "Sem preferência": qualquer profissional com o horário livre. */
 const ANY = 'any'
@@ -128,9 +120,13 @@ function BookingFlow({ slug, business }: { slug: string; business: PublicBusines
     </dl>
     {done.deposit_cents !== null && <p className="notice notice--request">Este serviço pede um sinal de {formatMoney(done.deposit_cents)} para garantir o horário. O estabelecimento vai combinar o pagamento com você.</p>}
     {done.manage_token && <div className="public-manage">
-      <p>Precisa mudar? Pelo seu link pessoal você acompanha o pedido e pode remarcar ou cancelar
-        {done.cutoff_hours ? ` até ${done.cutoff_hours}h antes` : ''}. Salve-o nos favoritos.</p>
+      {Date.parse(done.start) - (done.cutoff_hours ?? 0) * 3_600_000 > Date.now()
+        ? <p>Precisa mudar? Pelo seu link pessoal você acompanha o pedido e pode remarcar ou cancelar
+          {done.cutoff_hours ? ` até ${done.cutoff_hours}h antes` : ''}. Salve-o nos favoritos.</p>
+        : <p>Pelo seu link pessoal você acompanha o pedido. Como o horário é em menos de {done.cutoff_hours}h,
+          para remarcar ou cancelar fale direto com {done.business_name}.</p>}
       <Link className="button-link" to={`/reserva/${done.manage_token}`}>Ver meu agendamento</Link>
+      <ContactBusiness phone={done.contact_phone} message={`Olá! Acabei de pedir ${done.service_name} pelo link de agendamento.`} />
     </div>}
     <button type="button" className="secondary-button" onClick={() => { setDone(undefined); setStart(''); setAssigned(''); setServiceId('') }}>Fazer outro pedido</button>
   </section>

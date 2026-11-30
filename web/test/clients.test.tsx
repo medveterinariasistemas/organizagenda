@@ -255,6 +255,20 @@ describe('client profiles', () => {
     expect(bodies).toEqual([{ name: 'Nova', phone: '' }])
     expect(screen.getByRole('button', { name: 'Salvar Campanhas' })).toBeDisabled()
   })
+  it('accepts a Brazilian phone typed with DDD and sends it with +55', async () => {
+    const bodies: Record<string, unknown>[] = []
+    mount((url, init) => {
+      if (url.pathname.endsWith('/clients') && init.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body))); return json({ ...client, name: 'Nova', phone: '+5527999990000' }, 201)
+      }
+      return undefined
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Nova cliente' }))
+    fireEvent.change(await screen.findByLabelText('Nome da cliente'), { target: { value: 'Nova' } })
+    fireEvent.change(screen.getByLabelText('Telefone WhatsApp'), { target: { value: '(27) 99999-0000' } })
+    fireEvent.click(screen.getByRole('button', { name: /^Salvar$/ }))
+    await waitFor(() => expect(bodies).toEqual([{ name: 'Nova', phone: '+5527999990000' }]))
+  })
   it('renders immutable completed snapshots and the business timezone', async () => {
     mount(url => url.pathname.endsWith('/history') ? json({ items: [consumption] }) : undefined)
     const profile = await open()
@@ -303,11 +317,11 @@ describe('client profiles', () => {
       return undefined
     })
     await open()
-    fireEvent.change(screen.getByLabelText('Telefone WhatsApp'), { target: { value: '11999999999' } })
+    fireEvent.change(screen.getByLabelText('Telefone WhatsApp'), { target: { value: '1199999' } })
     fireEvent.click(screen.getByRole('button', { name: /^Salvar$/ }))
     expect(posts).toBe(0)
     expect(screen.getByLabelText('Telefone WhatsApp')).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByLabelText('Telefone WhatsApp')).toHaveAccessibleDescription(/Informe telefone com \+ e código do país válido/)
+    expect(screen.getByLabelText('Telefone WhatsApp')).toHaveAccessibleDescription(/Confira o telefone com DDD/)
     fireEvent.change(screen.getByLabelText('Telefone WhatsApp'), { target: { value: '+5511888888888' } })
     fireEvent.click(screen.getByRole('button', { name: /^Salvar$/ }))
     await screen.findByRole('button', { name: 'Revisar dados atuais' })

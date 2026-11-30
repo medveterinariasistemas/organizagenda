@@ -5,7 +5,7 @@ import {
   recordOutcome, saveAppointment, setDepositPaid, statusLabels, type Appointment, type AppointmentStatus,
 } from '../api/agenda'
 import { manageUrl } from '../api/booking'
-import { getClient } from '../api/clients'
+import { getClient, saveClient } from '../api/clients'
 import { formatInstant, getAvailability, isDate } from '../api/availability'
 import { listCatalog, offers } from '../api/catalog'
 import { ApiError } from '../api/client'
@@ -16,7 +16,46 @@ import { Form, InputField, SelectField, SubmitButton } from '../components/form'
 import { businessQueryKey } from '../query'
 import { AppointmentMessages } from '../messaging/Messages'
 import { Icon } from '../components/Icon'
-import { confirmationMessage, dayText, formatMoney, whatsappUrl } from '../format'
+import { confirmationMessage, dayText, formatMoney, isPhoneInput, publicPhone, whatsappUrl } from '../format'
+
+/** Cadastro rápido de cliente sem sair do agendamento. Não é um <form>: fica dentro do formulário da reserva. */
+function QuickClient({ business, session, search, onCreated }: {
+  business: Business; session: Session; search: string; onCreated: (client: { id: string; name: string }) => void
+}) {
+  const { protectedCall } = useAuth()
+  const looksLikePhone = /^[\d\s()+.-]{8,}$/.test(search.trim())
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [checked, setChecked] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useState('')
+  const invalidName = !name.trim()
+  const invalidPhone = Boolean(phone.trim()) && !isPhoneInput(phone)
+  if (!open) return <button type="button" className="secondary-button" onClick={() => {
+    setName(looksLikePhone ? '' : search.trim()); setPhone(looksLikePhone ? search.trim() : ''); setChecked(false); setFailure(''); setOpen(true)
+  }}><Icon name="plus" />Cadastrar nova cliente</button>
+  return <div className="quick-client" role="group" aria-label="Nova cliente">
+    <InputField label="Nome da nova cliente" value={name} maxLength={160} onChange={event => setName(event.target.value)}
+      error={checked && invalidName ? 'Informe o nome.' : undefined} />
+    <InputField label="WhatsApp da nova cliente" type="tel" inputMode="tel" placeholder="(27) 99999-9999" value={phone}
+      onChange={event => setPhone(event.target.value)} hint="Opcional, com DDD."
+      error={checked && invalidPhone ? 'Confira o telefone com DDD.' : undefined} />
+    {failure && <p className="field-error" role="alert">{failure}</p>}
+    <div className="form-actions">
+      <button type="button" className="primary-button" disabled={pending} onClick={() => {
+        setChecked(true)
+        if (invalidName || invalidPhone) return
+        setPending(true); setFailure('')
+        void protectedCall(() => saveClient(business.id, undefined, name.trim(), publicPhone(phone), undefined, session.csrf_token, new AbortController().signal))
+          .then(client => { setOpen(false); onCreated({ id: client.id, name: client.name }) })
+          .catch((error: unknown) => setFailure(errorMessage(error)))
+          .finally(() => setPending(false))
+      }}>{pending ? 'Cadastrando…' : 'Cadastrar e selecionar'}</button>
+      <button type="button" className="secondary-button" disabled={pending} onClick={() => setOpen(false)}>Cancelar</button>
+    </div>
+  </div>
+}
 
 /** "09:00"; em horas repetidas (fim do horário de verão) acrescenta o offset para diferenciar. */
 function startLabel(value: string, all: string[]) {
@@ -91,6 +130,9 @@ export function AppointmentEditor({ business, session, initial, initialDate, ini
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
   const terminal = base !== undefined && !['scheduled', 'confirmed'].includes(base.status)
+  const started = base !== undefined && Date.parse(base.start) <= Date.now()
+  const dropped = base !== undefined && (base.status === 'canceled' || base.status === 'no_show')
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const clients = useInfiniteQuery({
     queryKey: key('clients', search),
     queryFn: ({ pageParam, signal }) => protectedCall(() => listClients(business.id, search, pageParam, signal)),
@@ -226,7 +268,7 @@ export function AppointmentEditor({ business, session, initial, initialDate, ini
         <button type="button" onClick={() => { setBase(reviewed); setReviewed(undefined); setStale(false); setError(undefined) }}>Usar versão revisada e manter minha entrada</button>
       </>}
     </div>}
-    {status && <Toast message={status} tone={/^(Agendamento (criado|atualizado)|Resultado registrado|Sinal)/.test(status) ? 'success' : 'info'} />}
+    {status && <Toast message={status} tone={/^(Agendamento (criado|atualizado)|Resultado registrado|Sinal)|cadastrada e selecionada\.$/.test(status) ? 'success' : 'info'} />}
     {!terminal && <Form legend={base ? 'Editar reserva' : 'Criar reserva'} aria-label={base ? 'Editar reserva' : 'Criar reserva'} pending={pending}
       onSubmit={() => {
         if (!selectedStartValid || stale) return
@@ -260,6 +302,13 @@ export function AppointmentEditor({ business, session, initial, initialDate, ini
         {clientOptions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </SelectField>
       {clients.hasNextPage && <button type="button" disabled={clients.isFetchingNextPage} onClick={() => { void clients.fetchNextPage() }}>Mais clientes</button>}
+      {search.trim() && clients.isSuccess && !clientOptions.length && <p className="field-hint">Nenhuma cliente encontrada com “{search.trim()}”.</p>}
+      {!base && <QuickClient business={business} session={session} search={search} onCreated={client => {
+        setClientId(client.id); setSelectedClient(client); setSearch('')
+        void cache.invalidateQueries({ queryKey: key('clients') })
+        void cache.invalidateQueries({ queryKey: businessQueryKey(context, 'clients') })
+        setStatus(`${client.name} cadastrada e selecionada.`)
+      }} />}
       <SelectField label="Profissional do agendamento" required value={professionalId} error={fields?.professional_id}
         onChange={event => { setProfessionalId(event.target.value); setStart('') }}>
         <option value="">Selecione uma profissional</option>
@@ -300,19 +349,32 @@ export function AppointmentEditor({ business, session, initial, initialDate, ini
     </Form>}
     {base && !terminal && <Form legend="Registrar resultado" aria-label="Registrar resultado" pending={pending} onSubmit={() => {
       if (dirty || stale) return
+      // "Realizado"/"Não compareceu" só depois do início: evita o erro do servidor (que pareceria conflito de edição).
+      if ((outcome === 'completed' || outcome === 'no_show') && !started) return
+      // Cancelar não tem volta: pede uma segunda confirmação.
+      if (outcome === 'canceled' && !confirmCancel) { setConfirmCancel(true); return }
+      setConfirmCancel(false)
       const fingerprint = JSON.stringify({ operation: 'outcome', id: base.id, version: base.version, status: outcome })
       const token = idempotency(fingerprint)
       void run(signal => recordOutcome(business.id, base, outcome, session.csrf_token, token, signal), 'Resultado registrado.')
     }}>
       {dirty && <p>Salve ou revise as alterações da reserva antes de registrar um resultado.</p>}
-      <SelectField label="Resultado do atendimento" value={outcome} error={fields?.status} required onChange={event => setOutcome(event.target.value as Exclude<AppointmentStatus, 'scheduled'>)}>
+      <SelectField label="Resultado do atendimento" value={outcome} error={fields?.status} required onChange={event => {
+        setOutcome(event.target.value as Exclude<AppointmentStatus, 'scheduled'>); setConfirmCancel(false)
+      }}>
         <option value="confirmed" disabled={base.status === 'confirmed'}>Confirmar</option>
         <option value="canceled">Cancelar</option>
-        <option value="completed">Realizado</option>
-        <option value="no_show">Não compareceu</option>
+        <option value="completed" disabled={!started}>Realizado{started ? '' : ' (depois do início)'}</option>
+        <option value="no_show" disabled={!started}>Não compareceu{started ? '' : ' (depois do início)'}</option>
       </SelectField>
       <p className="field-hint">“Realizado” e “Não compareceu” só podem ser marcados depois do horário de início.</p>
-      <SubmitButton pending={pending} disabled={stale || dirty || (base.status === 'confirmed' && outcome === 'confirmed')}>Registrar resultado</SubmitButton>
+      {confirmCancel && <p className="notice" role="alert">Cancelar o horário de {base.client_name} em {dayText(base.start, business.timezone)} às {businessInstant(base.start, business.timezone).slice(11, 16)}?
+        O horário fica livre e não dá para desfazer. Avise a cliente pelo WhatsApp.</p>}
+      <div className="form-actions">
+        <SubmitButton pending={pending} disabled={stale || dirty || (base.status === 'confirmed' && outcome === 'confirmed')}>
+          {confirmCancel ? 'Sim, cancelar agendamento' : 'Registrar resultado'}</SubmitButton>
+        {confirmCancel && <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirmCancel(false)}>Voltar</button>}
+      </div>
     </Form>}
     {base && !terminal && <section className="editor-share" aria-label="Confirmação com a cliente">
       <h4>Confirmação com a cliente</h4>
@@ -368,9 +430,11 @@ export function AppointmentEditor({ business, session, initial, initialDate, ini
       <dl>
         <div><dt>Serviço</dt><dd>{formatMoney(base.price_cents)}</dd></div>
         {typeof base.deposit_cents === 'number' && <div><dt>Sinal</dt><dd>{formatMoney(base.deposit_cents)}
-          <span className="status-badge" data-deposit={base.deposit_paid_at ? 'paid' : 'pending'}>{base.deposit_paid_at ? 'Pago' : 'Pendente'}</span></dd></div>}
+          <span className="status-badge" data-deposit={base.deposit_paid_at ? 'paid' : dropped ? 'none' : 'pending'}>
+            {base.deposit_paid_at ? 'Pago' : dropped ? 'Não cobrado' : 'Pendente'}</span></dd></div>}
       </dl>
-      {typeof base.deposit_cents === 'number' && <button type="button" disabled={pending || stale || dirty} onClick={() => {
+      {/* Cancelado ou falta: não há sinal a receber; só dá para desfazer um pagamento já registrado. */}
+      {typeof base.deposit_cents === 'number' && (!dropped || base.deposit_paid_at) && <button type="button" disabled={pending || stale || dirty} onClick={() => {
         const paid = Boolean(base.deposit_paid_at)
         void run(signal => setDepositPaid(business.id, base, !paid, session.csrf_token, signal), paid ? 'Sinal marcado como pendente.' : 'Sinal registrado como pago.')
       }}>{base.deposit_paid_at ? 'Desfazer pagamento do sinal' : 'Marcar sinal como pago'}</button>}

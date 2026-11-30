@@ -89,6 +89,8 @@ type ClientAppointment struct {
 	PriceCents       *int32    `json:"price_cents"`
 	DepositCents     *int32    `json:"deposit_cents"`
 	CutoffHours      int       `json:"cutoff_hours"`
+	// ContactPhone: WhatsApp do negócio (E.164), se cadastrado.
+	ContactPhone string `json:"contact_phone,omitempty"`
 	// Deadline: até quando a cliente pode remarcar ou cancelar; CanChange já considera status e prazo.
 	Deadline  time.Time `json:"deadline"`
 	CanChange bool      `json:"can_change"`
@@ -98,19 +100,19 @@ type ClientAppointment struct {
 
 type clientTarget struct {
 	Appointment
-	Timezone, BusinessName string
-	Zone                   *time.Location
-	Cutoff                 int
+	Timezone, BusinessName, ContactPhone string
+	Zone                                 *time.Location
+	Cutoff                               int
 }
 
 func resolveClient(ctx context.Context, tx pgx.Tx, token string, lock bool) (clientTarget, error) {
 	if !ValidManageToken(token) {
 		return clientTarget{}, ErrNotFound
 	}
-	query := `SELECT a.id::text,a.business_id::text,b.name,b.timezone,b.manage_cutoff_hours FROM appointments a
+	query := `SELECT a.id::text,a.business_id::text,b.name,b.timezone,b.manage_cutoff_hours,COALESCE(b.contact_phone,'') FROM appointments a
 		JOIN businesses b ON b.id=a.business_id WHERE a.manage_token=$1 AND b.active`
 	var target clientTarget
-	err := tx.QueryRow(ctx, query, token).Scan(&target.ID, &target.BusinessID, &target.BusinessName, &target.Timezone, &target.Cutoff)
+	err := tx.QueryRow(ctx, query, token).Scan(&target.ID, &target.BusinessID, &target.BusinessName, &target.Timezone, &target.Cutoff, &target.ContactPhone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return clientTarget{}, ErrNotFound
 	}
@@ -133,7 +135,7 @@ func (target clientTarget) view(now time.Time) ClientAppointment {
 	deadline := target.Start.Add(-time.Duration(target.Cutoff) * time.Hour)
 	return ClientAppointment{BusinessName: target.BusinessName, Timezone: target.Timezone, ServiceName: target.ServiceName,
 		ProfessionalName: target.ProfessionalName, ClientName: target.ClientName, Start: target.Start, End: target.End, Status: target.Status,
-		PriceCents: target.PriceCents, DepositCents: target.DepositCents, CutoffHours: target.Cutoff, Deadline: deadline,
+		PriceCents: target.PriceCents, DepositCents: target.DepositCents, CutoffHours: target.Cutoff, ContactPhone: target.ContactPhone, Deadline: deadline,
 		CanChange: (target.Status == Scheduled || target.Status == Confirmed) && !now.After(deadline), ClientAction: target.ClientAction}
 }
 

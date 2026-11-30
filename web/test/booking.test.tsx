@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Root as App } from '../src/Root'
 import { createQueryClient } from '../src/query'
 import { publicSlots } from '../src/api/booking'
-import { publicPhone } from '../src/public/PublicBooking'
+import { publicPhone } from '../src/format'
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const slug = 'abcdefghij2345'
@@ -166,6 +166,19 @@ describe('booking link settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gerar novo endereço' }))
     expect(screen.getByText('O endereço atual vai parar de funcionar.')).toBeVisible()
   })
+  it('saves the business WhatsApp typed with DDD as +55', async () => {
+    const puts: unknown[] = []
+    staff(['owner'], (url, init) => {
+      if (!url.pathname.endsWith('/booking-link')) return undefined
+      if (init.method === 'PUT') { puts.push(JSON.parse(String(init.body))); return json({ enabled: true, slug, contact_phone: '+5527998000000' }) }
+      return json({ enabled: true, slug, contact_phone: '' })
+    })
+    fireEvent.change(await screen.findByLabelText('WhatsApp para as clientes'), { target: { value: '(27) 99800-0000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar WhatsApp' }))
+    await screen.findByText('WhatsApp salvo.')
+    expect(puts).toEqual([{ enabled: true, regenerate: false, contact_phone: '+5527998000000' }])
+    expect(screen.getByLabelText('WhatsApp para as clientes')).toHaveValue('(27) 99800-0000')
+  })
   it('is read-only for organizers', async () => {
     staff(['organizer'], url => url.pathname.endsWith('/booking-link') ? json({ enabled: true, slug }) : undefined)
     await screen.findByLabelText('Endereço do link de agendamento')
@@ -233,6 +246,31 @@ describe('client personal link', () => {
     expect(screen.getByText(/até 24h antes/)).toBeVisible()
   })
 
+  it('does not promise a 24h change window for a request that is already inside it', async () => {
+    const soon = new Date(Date.now() + 3 * 3_600_000).toISOString()
+    mount(`/agendar/${slug}`, (url, init) => {
+      if (url.pathname === `/api/v1/public/booking/${slug}`) return json({ ...page, contact_phone: '+5527998000000' })
+      if (url.pathname.endsWith('/availability')) {
+        const date = url.searchParams.get('date')!
+        return json({ date, timezone: page.timezone, professional_id: url.searchParams.get('professional_id'), service_id: url.searchParams.get('service_id'), duration_minutes: 45,
+          intervals: [{ start: `${date}T13:00:00Z`, latest_start: `${date}T13:00:00Z`, end: `${date}T14:00:00Z` }] })
+      }
+      if (url.pathname.endsWith('/requests') && init.method === 'POST') return json({ id: id(90), business_name: 'Studio Bella', timezone: page.timezone,
+        service_name: 'Manicure', professional_name: 'Juliana', start: soon, end: soon, status: 'scheduled',
+        price_cents: 5000, deposit_cents: null, manage_token: token, cutoff_hours: 24, contact_phone: '+5527998000000' }, 201)
+      return undefined
+    })
+    fireEvent.click(await screen.findByRole('radio', { name: /Manicure/ }))
+    fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Profissionais' })).getAllByRole('radio')[0]!)
+    fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Horários livres' })).getAllByRole('radio')[0]!)
+    fireEvent.change(await screen.findByLabelText('Seu nome'), { target: { value: 'Maria' } })
+    fireEvent.change(screen.getByLabelText('WhatsApp com DDD'), { target: { value: '(27) 99800-1234' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Pedir agendamento' }))
+    expect(await screen.findByText(/em menos de 24h, para remarcar ou cancelar fale direto com Studio Bella/)).toBeVisible()
+    expect(screen.queryByText(/até 24h antes/)).toBeNull()
+    expect(screen.getByRole('link', { name: /Falar no WhatsApp/ })).toBeVisible()
+  })
+
   it('lets the client cancel through her link without a session or CSRF token', async () => {
     const fetch = mount(`/reserva/${token}`, (url, init) => {
       if (url.pathname === `/api/v1/public/appointments/${token}` && init.method === 'GET') return json(reservation)
@@ -271,12 +309,19 @@ describe('client personal link', () => {
     fireEvent.click(within(await screen.findByRole('radiogroup', { name: 'Horários livres' })).getByRole('radio', { name: '14:00' }))
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar novo horário' }))
     expect(await screen.findByText(/O prazo para mudar pelo link já passou/)).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: 'Confirmar novo horário' }))
-    expect(await screen.findByText(/Horário remarcado. O estabelecimento vai confirmar/)).toBeVisible()
-    expect(screen.getByText('Aguardando confirmação')).toBeVisible()
-    expect(posts[1]).toEqual({ start: expect.stringMatching(/T14:00:00-03:00$/) })
+    // A página antiga volta à visão atual em vez de deixar escolher outro horário que também será recusado.
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirmar novo horário' })).not.toBeInTheDocument())
+    expect(posts).toEqual([{ start: expect.stringMatching(/T14:00:00-03:00$/) }])
   })
 
+  it('offers the business WhatsApp when the change window is over', async () => {
+    mount(`/reserva/${token}`, url => url.pathname === `/api/v1/public/appointments/${token}`
+      ? json({ ...reservation, can_change: false, contact_phone: '+5527998000000' }) : undefined)
+    expect(await screen.findByText(/O prazo para remarcar ou cancelar por aqui já passou/)).toBeVisible()
+    expect(screen.getByRole('link', { name: /Falar no WhatsApp · \(27\) 99800-0000/ }))
+      .toHaveAttribute('href', expect.stringMatching(/^https:\/\/wa\.me\/5527998000000\?text=/))
+    expect(screen.queryByRole('button', { name: 'Remarcar' })).not.toBeInTheDocument()
+  })
   it('rejects malformed links before any request', async () => {
     const fetch = mount('/reserva/INVALID', () => undefined)
     expect(await screen.findByRole('heading', { name: 'Link inválido' })).toBeVisible()

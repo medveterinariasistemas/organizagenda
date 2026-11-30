@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, PendingState } from '../components/feedback'
 import { Icon } from '../components/Icon'
 import { Logo } from '../brand/Logo'
 import { formatMoney } from '../format'
+import { ContactBusiness } from './ContactBusiness'
 
 function addDays(date: string, days: number) {
   const value = new Date(`${date}T12:00:00Z`)
@@ -60,13 +61,16 @@ export function ClientReservation() {
           : reservation.isError ? (reservation.error instanceof ApiError && reservation.error.status === 404
             ? <EmptyState title="Agendamento não encontrado"><p>Este link não está ativo. Fale diretamente com o estabelecimento.</p></EmptyState>
             : <ErrorState onRetry={() => { void reservation.refetch() }}><p>{failureText(reservation.error)}</p></ErrorState>)
-            : <Manage token={token} reservation={reservation.data} onChange={next => cache.setQueryData(key, next)} />}
+            : <Manage token={token} reservation={reservation.data} onChange={next => cache.setQueryData(key, next)}
+              onStale={() => { void reservation.refetch() }} />}
     </main>
     <footer className="public-footer"><Logo tone="dark" mark={18} labelled={false} /><span>Agendamento online</span></footer>
   </div>
 }
 
-function Manage({ token, reservation, onChange }: { token: string; reservation: ClientAppointment; onChange: (next: ClientAppointment) => void }) {
+function Manage({ token, reservation, onChange, onStale }: {
+  token: string; reservation: ClientAppointment; onChange: (next: ClientAppointment) => void; onStale: () => void
+}) {
   const [mode, setMode] = useState<'view' | 'reschedule' | 'cancel'>('view')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<unknown>()
@@ -77,7 +81,13 @@ function Manage({ token, reservation, onChange }: { token: string; reservation: 
     setPending(true); setError(undefined); setNotice('')
     void operation(new AbortController().signal)
       .then(next => { onChange(next); setMode('view'); setNotice(message) })
-      .catch(setError).finally(() => setPending(false))
+      .catch((failure: unknown) => {
+        setError(failure)
+        // Página aberta há tempo: o prazo venceu ou o horário mudou. Volta à visão atual em vez de seguir escolhendo.
+        if (failure instanceof ApiError && ['change_window_closed', 'appointment_state_conflict'].includes(failure.problem?.code ?? '')) {
+          setMode('view'); onStale()
+        }
+      }).finally(() => setPending(false))
   }
   const active = reservation.status === 'scheduled' || reservation.status === 'confirmed'
   return <div className="public-flow">
@@ -101,7 +111,13 @@ function Manage({ token, reservation, onChange }: { token: string; reservation: 
         </div>
         <p className="field-hint">Você pode mudar até {when(reservation.deadline, timezone)}.</p>
       </>}
-      {active && !reservation.can_change && <p className="field-hint">O prazo para remarcar ou cancelar por aqui já passou. Fale diretamente com o estabelecimento.</p>}
+      {active && !reservation.can_change && <>
+        <p className="field-hint">O prazo para remarcar ou cancelar por aqui já passou. Fale diretamente com o estabelecimento.</p>
+        <ContactBusiness phone={reservation.contact_phone}
+          message={`Olá! Sou ${reservation.client_name} e tenho ${reservation.service_name} marcado para ${when(reservation.start, timezone)}. Preciso falar sobre o horário.`} />
+      </>}
+      {active && reservation.can_change && mode === 'view' && reservation.contact_phone && <ContactBusiness phone={reservation.contact_phone}
+        message={`Olá! Sou ${reservation.client_name} e tenho ${reservation.service_name} marcado para ${when(reservation.start, timezone)}.`} />}
       {mode === 'cancel' && <div className="public-confirm" role="group" aria-label="Confirmar cancelamento">
         <p>Cancelar o horário de <strong>{when(reservation.start, timezone)}</strong>? O horário fica livre para outra pessoa.</p>
         <div className="public-actions">

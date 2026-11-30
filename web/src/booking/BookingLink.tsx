@@ -5,10 +5,11 @@ import { ApiError } from '../api/client'
 import type { Session, Workspace } from '../api/identity'
 import { errorMessage, useAuth } from '../auth'
 import { ErrorState, PendingState, Toast } from '../components/feedback'
-import { SelectField } from '../components/form'
+import { InputField, SelectField } from '../components/form'
 import { Icon } from '../components/Icon'
 import { PageHeader } from '../components/PageHeader'
 import { businessQueryKey } from '../query'
+import { formatPhone, isPhoneInput, publicPhone } from '../format'
 
 export function BookingLink({ business, session }: { business: Workspace; session: Session }) {
   const { protectedCall } = useAuth()
@@ -21,11 +22,15 @@ export function BookingLink({ business, session }: { business: Workspace; sessio
   const [status, setStatus] = useState('')
   const [confirmRegenerate, setConfirmRegenerate] = useState(false)
   const url = link.data?.slug ? `${window.location.origin}/agendar/${link.data.slug}` : ''
-  const save = (enabled: boolean, regenerate: boolean, message: string, cutoffHours?: number) => {
+  const [contact, setContact] = useState<string>()
+  const [contactChecked, setContactChecked] = useState(false)
+  const contactValue = contact ?? formatPhone(link.data?.contact_phone)
+  const invalidContact = Boolean(contactValue.trim()) && !isPhoneInput(contactValue)
+  const save = (enabled: boolean, regenerate: boolean, message: string, cutoffHours?: number, contactPhone?: string) => {
     if (pending) return
     setPending(true); setError(undefined); setStatus('')
     const controller = new AbortController()
-    void protectedCall(() => setBookingLink(business.id, enabled, regenerate, session.csrf_token, controller.signal, cutoffHours))
+    void protectedCall(() => setBookingLink(business.id, enabled, regenerate, session.csrf_token, controller.signal, cutoffHours, contactPhone))
       .then(result => { cache.setQueryData(key, result); setStatus(message); setConfirmRegenerate(false) })
       .catch(setError).finally(() => setPending(false))
   }
@@ -68,6 +73,20 @@ export function BookingLink({ business, session }: { business: Workspace; sessio
           </SelectField>
           {!owner && <p className="field-hint">Somente a responsável muda o prazo.</p>}
         </div>
+        <form className="booking-card" aria-label="WhatsApp do negócio" onSubmit={event => {
+          event.preventDefault(); setContactChecked(true)
+          if (invalidContact) return
+          save(link.data.enabled, false, contactValue.trim() ? 'WhatsApp salvo.' : 'WhatsApp removido.', undefined, publicPhone(contactValue))
+          setContact(undefined); setContactChecked(false)
+        }}>
+          <h3>WhatsApp do negócio</h3>
+          <p className="field-hint">Aparece para a cliente no link de agendamento e no link pessoal, para ela falar com você — por exemplo, depois do prazo para remarcar.</p>
+          <InputField label="WhatsApp para as clientes" type="tel" inputMode="tel" placeholder="(27) 99999-9999" value={contactValue}
+            disabled={!owner || pending} onChange={event => setContact(event.target.value)} hint="Com DDD. Deixe vazio para não mostrar."
+            error={contactChecked && invalidContact ? 'Confira o telefone com DDD.' : undefined} />
+          {owner && <div className="form-actions"><button type="submit" className="secondary-button"
+            disabled={pending || contact === undefined}>Salvar WhatsApp</button></div>}
+        </form>
         <section className="how-it-works" aria-label="Regras do link">
           <h3>Como funciona</h3>
           <ul>
@@ -80,6 +99,6 @@ export function BookingLink({ business, session }: { business: Workspace; sessio
         </section>
       </>}
     {error !== undefined && <ErrorState focus {...(error instanceof ApiError && error.requestId ? { requestId: error.requestId } : {})}><p>{errorMessage(error)}</p></ErrorState>}
-    {status && <Toast message={status} tone={/copiado|gerado|ativado|Prazo/.test(status) ? 'success' : 'info'} />}
+    {status && <Toast message={status} tone={/copiado|gerado|ativado|Prazo|WhatsApp/.test(status) ? 'success' : 'info'} />}
   </section>
 }

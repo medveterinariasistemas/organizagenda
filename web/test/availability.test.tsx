@@ -191,11 +191,17 @@ describe('availability workspace', () => {
     fireEvent.change(screen.getByLabelText('Fim Segunda-feira 1'), { target: { value: '09:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar semana' }))
     expect(screen.getByLabelText('Fim Segunda-feira 1')).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByRole('alert')).toHaveFocus()
-    fireEvent.change(screen.getByLabelText('Fim Segunda-feira 1'), { target: { value: '24:00' } })
+    // O foco vai para o campo com problema, não só para o aviso no fim da página.
+    expect(screen.getByLabelText('Fim Segunda-feira 1')).toHaveFocus()
+    fireEvent.change(screen.getByLabelText('Fim Segunda-feira 1'), { target: { value: '12:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Adicionar intervalo Segunda-feira' }))
+    // O novo intervalo nasce depois do último, com 1h de pausa, e não sobreposto.
+    expect(screen.getByLabelText('Início Segunda-feira 2')).toHaveValue('13:00')
+    expect(screen.getByLabelText('Fim Segunda-feira 2')).toHaveValue('18:00')
+    fireEvent.change(screen.getByLabelText('Início Segunda-feira 2'), { target: { value: '11:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar semana' }))
-    expect(screen.getByRole('alert')).toHaveTextContent('sem sobreposição')
+    expect(screen.getByLabelText('Início Segunda-feira 2')).toHaveAccessibleDescription(/se sobrepõe a outro do mesmo dia/)
+    expect(screen.getByText(/Revise os horários de Segunda-feira/)).toHaveTextContent('sem sobreposição')
     expect(fetch.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(0)
   })
   it('identifies reservation conflicts and server fields, preserves drafts and never reports rejected data as saved', async () => {

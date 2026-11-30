@@ -107,14 +107,14 @@ func TestPublicBookingLinkCreatesPendingRequestsWithinLimits(t *testing.T) {
 	if err != nil || settings.Enabled || settings.Slug != "" {
 		t.Fatalf("booking link should start disabled: %+v %v", settings, err)
 	}
-	enabled, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, false, false, nil)
+	enabled, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, false, false, nil, nil)
 	if err != nil || enabled.Enabled || !ValidSlug(enabled.Slug) {
 		t.Fatalf("slug not generated: %+v %v", enabled, err)
 	}
 	if _, err := service.GetPublicBusiness(ctx, enabled.Slug); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("disabled link exposed the business: %v", err)
 	}
-	enabled, err = service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, false, nil)
+	enabled, err = service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, false, nil, nil)
 	if err != nil || !enabled.Enabled {
 		t.Fatal(err)
 	}
@@ -124,6 +124,25 @@ func TestPublicBookingLinkCreatesPendingRequestsWithinLimits(t *testing.T) {
 	}
 	if weekdays := page.Professionals[0].Weekdays; len(weekdays) != 7 || weekdays[0] != 0 || weekdays[6] != 6 {
 		t.Fatalf("public page must list the weekdays with hours: %v", weekdays)
+	}
+	if page.ContactPhone != "" {
+		t.Fatalf("contact phone shown before being set: %q", page.ContactPhone)
+	}
+	bad := "27 9"
+	if _, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, false, nil, &bad); !errors.Is(err, crm.ErrInvalidPhone) {
+		t.Fatalf("invalid contact phone accepted: %v", err)
+	}
+	contact := "+55 (27) 99800-0000"
+	withContact, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, false, nil, &contact)
+	if err != nil || withContact.ContactPhone != "+5527998000000" || withContact.Slug != enabled.Slug {
+		t.Fatalf("contact phone not saved: %+v %v", withContact, err)
+	}
+	if page, err = service.GetPublicBusiness(ctx, enabled.Slug); err != nil || page.ContactPhone != "+5527998000000" {
+		t.Fatalf("public page must show the contact phone: %+v %v", page, err)
+	}
+	kept, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, false, nil, nil)
+	if err != nil || kept.ContactPhone != "+5527998000000" {
+		t.Fatalf("omitted contact phone must be kept: %+v %v", kept, err)
 	}
 	available, err := service.GetPublicAvailability(ctx, enabled.Slug, AvailabilityQuery{Date: "2026-11-02", ProfessionalID: fixture.Professional.ID, ServiceID: fixture.Service.ID})
 	if err != nil || len(available.Intervals) == 0 || available.Intervals[0].Start.Before(now.Add(PublicLeadTime)) {
@@ -181,7 +200,7 @@ func TestPublicBookingLinkCreatesPendingRequestsWithinLimits(t *testing.T) {
 		t.Fatalf("per-IP rate limit not enforced: %v", err)
 	}
 	// Regenerating the address invalidates the previous one.
-	regenerated, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, true, nil)
+	regenerated, err := service.SetBookingSettings(ctx, fixture.Owner.ID, "", fixture.First.ID, true, true, nil, nil)
 	if err != nil || regenerated.Slug == enabled.Slug {
 		t.Fatal("slug not regenerated")
 	}

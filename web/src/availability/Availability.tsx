@@ -158,9 +158,27 @@ function WeekEditor({ context, initial }: { context: ProfessionalContext; initia
   const command = useCommand(context)
   const intervals = rows.map(row => ({ weekday: row.weekday, start_minute: parseMinute(row.start), end_minute: parseMinute(row.end, true) }))
   const valid = validWeek(intervals)
+  // Intervalos válidos que se cruzam com outro do mesmo dia (adjacentes não contam).
+  const spans = rows.map(row => ({ row, start: parseMinute(row.start), end: parseMinute(row.end, true) }))
+  const proper = (span: { start: number; end: number }) => Number.isFinite(span.start) && Number.isFinite(span.end) && span.end > span.start
+  const overlapping = new Set(spans.filter(a => proper(a) && spans.some(b => b !== a && b.row.weekday === a.row.weekday && proper(b) &&
+    b.start < a.end && b.end > a.start)).map(span => span.row.id))
+  const problemDays = days.filter((_, weekday) => spans.some(span => span.row.weekday === weekday && (!proper(span) || overlapping.has(span.row.id))))
+  // Leva ao primeiro campo com problema, e não só ao aviso no fim da página.
+  const focusProblem = () => (document.querySelector('.availability-card [aria-invalid="true"]') as HTMLElement | null ?? document.getElementById('week-validation'))?.focus()
   useEffect(() => {
-    if (validation && !valid) document.getElementById('week-validation')?.focus()
+    if (validation && !valid) focusProblem()
   }, [validation, valid])
+  /** Novo intervalo: depois do último do dia, com 1h de pausa, para não nascer sobreposto. */
+  const nextInterval = (weekday: number) => {
+    const ends = rows.filter(row => row.weekday === weekday).map(row => parseMinute(row.end, true)).filter(Number.isFinite)
+    if (!ends.length) return { start: '09:00', end: '18:00' }
+    const last = Math.max(...ends)
+    const start = last + 60 <= 23 * 60 ? last + 60 : last
+    if (start >= 1440) return { start: '', end: '' }
+    const end = Math.min(Math.max(start + 60, 18 * 60), 1440)
+    return { start: minuteText(start), end: end === 1440 ? '24:00' : minuteText(end) }
+  }
   const update = (id: number, patch: Partial<Row>) => setRows(current => current.map(row => row.id === id ? { ...row, ...patch } : row))
   // Copiar o expediente de um dia para outros, em vez de redigitar a semana inteira.
   const [copying, setCopying] = useState<number | null>(null)
@@ -181,7 +199,7 @@ function WeekEditor({ context, initial }: { context: ProfessionalContext; initia
     <p>Use HH:MM; o fim aceita 24:00. Para atravessar a meia-noite, divida em dois dias. Intervalos adjacentes são permitidos, sobrepostos não.</p>
     <Form aria-label="Editar semana" legend="Intervalos semanais" pending={command.pending} noValidate onSubmit={() => {
       setValidation(true)
-      if (!valid) { document.getElementById('week-validation')?.focus(); return }
+      if (!valid) { focusProblem(); return }
       void command.run(signal => saveWeek(context.business.id, context.professionalId, saved.version, intervals, context.session.csrf_token, signal),
         setSaved, 'Semana salva com sucesso.')
     }}>
@@ -192,9 +210,11 @@ function WeekEditor({ context, initial }: { context: ProfessionalContext; initia
           const interval = { weekday, start_minute: parseMinute(row.start), end_minute: parseMinute(row.end, true) }
           const invalidStart = !Number.isFinite(interval.start_minute)
           const invalidEnd = !Number.isFinite(interval.end_minute) || interval.end_minute <= interval.start_minute
+          const overlaps = !invalidStart && !invalidEnd && overlapping.has(row.id)
           return <div className="weekly-row" key={row.id}>
             <InputField label={`Início ${day} ${index + 1}`} type="text" placeholder="09:00" inputMode="text" maxLength={5} value={row.start}
-              error={validation && invalidStart ? 'Use HH:MM entre 00:00 e 23:59.' : undefined} onChange={event => update(row.id, { start: event.target.value })} />
+              error={validation && invalidStart ? 'Use HH:MM entre 00:00 e 23:59.' : validation && overlaps ? 'Este intervalo se sobrepõe a outro do mesmo dia.' : undefined}
+              onChange={event => update(row.id, { start: event.target.value })} />
             <InputField label={`Fim ${day} ${index + 1}`} type="text" placeholder="18:00" inputMode="text" maxLength={5} value={row.end}
               error={validation && invalidEnd ? 'Informe um fim após o início, até 24:00.' : undefined} onChange={event => update(row.id, { end: event.target.value })} />
             <button type="button" className="secondary-button" onClick={() => setRows(current => current.filter(item => item.id !== row.id))}>Remover {day} {index + 1}</button>
@@ -202,7 +222,7 @@ function WeekEditor({ context, initial }: { context: ProfessionalContext; initia
         })}
         <div className="weekday-actions">
           <button type="button" className="secondary-button" onClick={() => setRows(current => [...current, {
-            id: sequence.current++, weekday, start: '09:00', end: '18:00',
+            id: sequence.current++, weekday, ...nextInterval(weekday),
           }])}>Adicionar intervalo {day}</button>
           {rows.some(row => row.weekday === weekday) && copying !== weekday &&
             <button type="button" className="secondary-button" onClick={() => startCopy(weekday)}><Icon name="copy" />Copiar {day} para…</button>}
@@ -224,7 +244,7 @@ function WeekEditor({ context, initial }: { context: ProfessionalContext; initia
           </div>
         </fieldset>}
       </div>)}
-      {validation && !valid && <p id="week-validation" role="alert" tabIndex={-1} className="field-error">Revise os horários: fim após início e sem sobreposição no mesmo dia.</p>}
+      {validation && !valid && <p id="week-validation" role="alert" tabIndex={-1} className="field-error">Revise os horários{problemDays.length ? ` de ${problemDays.join(', ')}` : ''}: fim após início e sem sobreposição no mesmo dia.</p>}
       {!rows.length && <p className="notice">Ao salvar a lista vazia, todo o expediente semanal será removido. Bloqueios independentes serão preservados.</p>}
       <SubmitButton pending={command.pending} disabled={command.stale}>Salvar semana</SubmitButton>
     </Form>

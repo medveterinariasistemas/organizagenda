@@ -72,6 +72,8 @@ type PublicBusiness struct {
 	HorizonDays   int                  `json:"horizon_days"`
 	Services      []PublicService      `json:"services"`
 	Professionals []PublicProfessional `json:"professionals"`
+	// ContactPhone: WhatsApp do negócio (E.164) para a cliente falar com o estabelecimento.
+	ContactPhone string `json:"contact_phone,omitempty"`
 }
 
 type PublicBookingInput struct {
@@ -94,13 +96,14 @@ type PublicBooking struct {
 	PriceCents       *int32    `json:"price_cents"`
 	DepositCents     *int32    `json:"deposit_cents"`
 	// ManageToken abre o link pessoal da cliente (/reserva/{token}) para remarcar ou cancelar.
-	ManageToken string `json:"manage_token"`
-	CutoffHours int    `json:"cutoff_hours"`
+	ManageToken  string `json:"manage_token"`
+	CutoffHours  int    `json:"cutoff_hours"`
+	ContactPhone string `json:"contact_phone,omitempty"`
 }
 
 type publicTarget struct {
-	ID, Name, Timezone string
-	Zone               *time.Location
+	ID, Name, Timezone, ContactPhone string
+	Zone                             *time.Location
 }
 
 // resolvePublic encontra o negócio ativo com link habilitado. Links desligados,
@@ -109,12 +112,12 @@ func resolvePublic(ctx context.Context, tx pgx.Tx, slug string, lock bool) (publ
 	if !ValidSlug(slug) {
 		return publicTarget{}, ErrNotFound
 	}
-	query := `SELECT id::text,name,timezone FROM businesses WHERE booking_slug=$1 AND booking_enabled AND active`
+	query := `SELECT id::text,name,timezone,COALESCE(contact_phone,'') FROM businesses WHERE booking_slug=$1 AND booking_enabled AND active`
 	if lock {
 		query += " FOR SHARE"
 	}
 	var target publicTarget
-	err := tx.QueryRow(ctx, query, slug).Scan(&target.ID, &target.Name, &target.Timezone)
+	err := tx.QueryRow(ctx, query, slug).Scan(&target.ID, &target.Name, &target.Timezone, &target.ContactPhone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return publicTarget{}, ErrNotFound
 	}
@@ -142,7 +145,7 @@ func (s *Service) GetPublicBusiness(ctx context.Context, slug string) (PublicBus
 		if err != nil {
 			return err
 		}
-		result.Name, result.Timezone = target.Name, target.Timezone
+		result.Name, result.Timezone, result.ContactPhone = target.Name, target.Timezone, target.ContactPhone
 		rows, err := tx.Query(ctx, `SELECT id::text,name,duration_minutes,price_cents,deposit_percent FROM services
 			WHERE business_id=$1 AND active ORDER BY name,id LIMIT 100`, target.ID)
 		if err != nil {
@@ -350,7 +353,7 @@ func (s *Service) CreatePublicBooking(ctx context.Context, slug, ip, requestID s
 		if err := tx.QueryRow(ctx, "SELECT manage_cutoff_hours FROM businesses WHERE id=$1", target.ID).Scan(&cutoff); err != nil {
 			return nil, err
 		}
-		result = PublicBooking{ManageToken: token, CutoffHours: cutoff, ID: appointment.ID, BusinessName: target.Name, Timezone: target.Timezone,
+		result = PublicBooking{ManageToken: token, CutoffHours: cutoff, ContactPhone: target.ContactPhone, ID: appointment.ID, BusinessName: target.Name, Timezone: target.Timezone,
 			ServiceName: appointment.ServiceName, ProfessionalName: appointment.ProfessionalName, Start: appointment.Start, End: appointment.End,
 			Status: appointment.Status, PriceCents: appointment.PriceCents, DepositCents: appointment.DepositCents}
 		return events, nil
@@ -367,13 +370,15 @@ type BookingSettings struct {
 	Slug    string `json:"slug,omitempty"`
 	// CutoffHours: até quantas horas antes a cliente pode remarcar ou cancelar pelo link pessoal.
 	CutoffHours int `json:"cutoff_hours"`
+	// ContactPhone: WhatsApp do negócio mostrado às clientes (E.164); vazio = não mostrar.
+	ContactPhone string `json:"contact_phone"`
 }
 
 func (s *Service) GetBookingSettings(ctx context.Context, accountID, businessID string) (BookingSettings, error) {
 	var result BookingSettings
 	err := business.View(ctx, s.DB, accountID, businessID, func(tx pgx.Tx) error {
 		var slug *string
-		if err := tx.QueryRow(ctx, "SELECT booking_enabled,booking_slug,manage_cutoff_hours FROM businesses WHERE id=$1", businessID).Scan(&result.Enabled, &slug, &result.CutoffHours); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT booking_enabled,booking_slug,manage_cutoff_hours,COALESCE(contact_phone,'') FROM businesses WHERE id=$1", businessID).Scan(&result.Enabled, &slug, &result.CutoffHours, &result.ContactPhone); err != nil {
 			return err
 		}
 		if slug != nil {
@@ -387,9 +392,18 @@ func (s *Service) GetBookingSettings(ctx context.Context, accountID, businessID 
 // SetBookingSettings liga/desliga o link (somente a responsável). Gerar um novo
 // endereço invalida o anterior imediatamente.
 // cutoffHours nil mantém o prazo atual de remarcação/cancelamento pela cliente.
-func (s *Service) SetBookingSettings(ctx context.Context, accountID, requestID, businessID string, enabled, regenerate bool, cutoffHours *int) (BookingSettings, error) {
+// contactPhone nil mantém o WhatsApp do negócio; "" apaga.
+func (s *Service) SetBookingSettings(ctx context.Context, accountID, requestID, businessID string, enabled, regenerate bool, cutoffHours *int, contactPhone *string) (BookingSettings, error) {
 	if cutoffHours != nil && (*cutoffHours < 0 || *cutoffHours > 168) {
 		return BookingSettings{}, ErrInvalidInput
+	}
+	var contact *string
+	if contactPhone != nil {
+		normalized, err := crm.NormalizePhone(*contactPhone)
+		if err != nil {
+			return BookingSettings{}, crm.ErrInvalidPhone
+		}
+		contact = &normalized
 	}
 	var result BookingSettings
 	err := s.DB.Write(ctx, func(tx pgx.Tx) ([]store.AuditEvent, error) {
@@ -406,11 +420,13 @@ func (s *Service) SetBookingSettings(ctx context.Context, accountID, requestID, 
 		}
 		var version int64
 		var cutoff int
+		var phone string
 		if err := tx.QueryRow(ctx, `UPDATE businesses SET booking_enabled=$1,booking_slug=$2,manage_cutoff_hours=COALESCE($4,manage_cutoff_hours),
-			version=version+1 WHERE id=$3 RETURNING version,manage_cutoff_hours`, enabled, *slug, businessID, cutoffHours).Scan(&version, &cutoff); err != nil {
+			contact_phone=CASE WHEN $5::text IS NULL THEN contact_phone ELSE NULLIF($5::text,'') END,
+			version=version+1 WHERE id=$3 RETURNING version,manage_cutoff_hours,COALESCE(contact_phone,'')`, enabled, *slug, businessID, cutoffHours, contact).Scan(&version, &cutoff, &phone); err != nil {
 			return nil, err
 		}
-		result = BookingSettings{Enabled: enabled, Slug: *slug, CutoffHours: cutoff}
+		result = BookingSettings{Enabled: enabled, Slug: *slug, CutoffHours: cutoff, ContactPhone: phone}
 		return []store.AuditEvent{{ActorID: accountID, Origin: store.OriginAccount, BusinessID: businessID, ResourceID: businessID,
 			ResourceType: "business", Action: "business.booking_link_updated", Version: &version, RequestID: requestID}}, nil
 	})

@@ -821,6 +821,7 @@ button.setup-dismiss { flex-shrink: 0; white-space: nowrap; min-height: 34px; pa
 .editor-money button { width: 100%; }
 .status-badge[data-deposit="paid"] { --status: var(--success-600); }
 .status-badge[data-deposit="pending"] { --status: var(--warning-600); }
+.status-badge[data-deposit="none"] { --status: var(--gray-400); }
 .notice--request { border-color: var(--warning-200); background: var(--warning-50); color: var(--warning-700); }
 .agenda-flag { display: inline-block; margin-right: .3rem; padding: 0 .3rem; border-radius: 4px; background: var(--warning-600); color: #fff; font-size: .5625rem; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; vertical-align: 1px; }
 
@@ -1275,3 +1276,6 @@ a.environment-label { text-decoration: none; }
 @media (max-width: 600px) { .invitation-card header > div { flex-basis: calc(100% - 3rem); } .invitation-status { margin-left: calc(36px + .75rem); } }
 .link-button { background: none !important; border: 0 !important; box-shadow: none !important; padding: .25rem 0 !important; min-height: 0 !important; color: var(--brand-700) !important; font-weight: 600; font-size: .875rem; cursor: pointer; justify-self: center; text-decoration: underline; text-underline-offset: 3px; }
 .link-button:hover { color: var(--brand-800) !important; }
+
+/* Cadastro rápido de cliente dentro do agendamento */
+.quick-client { display: grid; gap: .75rem; padding: .875rem; border: 1px solid var(--color-line); border-radius: .75rem; background: var(--gray-25); }

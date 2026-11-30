@@ -6,16 +6,18 @@ import { isDuration } from './catalog'
 // Link público de agendamento (sem login) e sua configuração pela equipe.
 
 /** cutoff_hours: até quantas horas antes a cliente pode remarcar ou cancelar pelo link pessoal. */
-export interface BookingLink { enabled: boolean; slug?: string; cutoff_hours?: number }
+/** contact_phone: WhatsApp do negócio (E.164) mostrado às clientes; vazio = não mostrar. */
+export interface BookingLink { enabled: boolean; slug?: string; cutoff_hours?: number; contact_phone?: string }
+const isContact = (v: unknown) => v === undefined || (typeof v === 'string' && (v === '' || /^\+[1-9][0-9]{7,14}$/.test(v)))
 const isCutoff = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 168
 export const isBookingLink: Guard<BookingLink> = (v): v is BookingLink => isRecord(v) && typeof v.enabled === 'boolean' &&
   (v.slug === undefined || (typeof v.slug === 'string' && /^[a-z0-9]{10,32}$/.test(v.slug))) && (!v.enabled || v.slug !== undefined) &&
-  (v.cutoff_hours === undefined || isCutoff(v.cutoff_hours))
+  (v.cutoff_hours === undefined || isCutoff(v.cutoff_hours)) && isContact(v.contact_phone)
 
 export interface PublicService { id: string; name: string; duration_minutes: number; price_cents: number | null; deposit_cents: number | null }
 export interface PublicBusiness {
   name: string; timezone: string; lead_minutes: number; horizon_days: number
-  services: PublicService[]; professionals: PublicProfessional[]
+  services: PublicService[]; professionals: PublicProfessional[]; contact_phone?: string
 }
 /** weekdays: dias da semana padrão com expediente (0 = domingo, relógio do negócio). */
 export interface PublicProfessional { id: string; name: string; weekdays: number[]; service_ids?: string[] }
@@ -23,14 +25,14 @@ export interface PublicBooking {
   id: string; business_name: string; timezone: string; service_name: string; professional_name: string
   start: string; end: string; status: 'scheduled'; price_cents: number | null; deposit_cents: number | null
   /** Link pessoal da cliente (/reserva/{token}) para remarcar ou cancelar. */
-  manage_token?: string; cutoff_hours?: number
+  manage_token?: string; cutoff_hours?: number; contact_phone?: string
 }
 export type ClientAction = 'rescheduled' | 'canceled'
 export interface ClientAppointment {
   business_name: string; timezone: string; service_name: string; professional_name: string; client_name: string
   start: string; end: string; status: 'scheduled' | 'confirmed' | 'canceled' | 'completed' | 'no_show'
   price_cents: number | null; deposit_cents: number | null
-  cutoff_hours: number; deadline: string; can_change: boolean; client_action: ClientAction | null
+  cutoff_hours: number; deadline: string; can_change: boolean; client_action: ClientAction | null; contact_phone?: string
 }
 
 const nullableCents = (v: unknown) => v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0)
@@ -40,18 +42,19 @@ export const isPublicBusiness: Guard<PublicBusiness> = (v): v is PublicBusiness 
     isDuration(s.duration_minutes) && nullableCents(s.price_cents) && nullableCents(s.deposit_cents)) &&
   Array.isArray(v.professionals) && v.professionals.every(p => isRecord(p) && isID(p.id) && typeof p.name === 'string' &&
     Array.isArray(p.weekdays) && p.weekdays.length > 0 && p.weekdays.every(day => Number.isInteger(day) && day >= 0 && day <= 6) &&
-    (p.service_ids === undefined || (Array.isArray(p.service_ids) && p.service_ids.every(id => isID(id)))))
+    (p.service_ids === undefined || (Array.isArray(p.service_ids) && p.service_ids.every(id => isID(id))))) && isContact(v.contact_phone)
 export const isPublicBooking: Guard<PublicBooking> = (v): v is PublicBooking => isRecord(v) && isID(v.id) &&
   ['business_name', 'service_name', 'professional_name'].every(k => typeof v[k] === 'string') && isTimezone(v.timezone) &&
   isInstant(v.start) && isInstant(v.end) && v.status === 'scheduled' && nullableCents(v.price_cents) && nullableCents(v.deposit_cents) &&
   (v.manage_token === undefined || (typeof v.manage_token === 'string' && validManageToken(v.manage_token))) &&
-  (v.cutoff_hours === undefined || isCutoff(v.cutoff_hours))
+  (v.cutoff_hours === undefined || isCutoff(v.cutoff_hours)) && isContact(v.contact_phone)
 export const isClientAppointment: Guard<ClientAppointment> = (v): v is ClientAppointment => isRecord(v) &&
   ['business_name', 'service_name', 'professional_name', 'client_name'].every(k => typeof v[k] === 'string') && isTimezone(v.timezone) &&
   isInstant(v.start) && isInstant(v.end) && typeof v.status === 'string' &&
   ['scheduled', 'confirmed', 'canceled', 'completed', 'no_show'].includes(v.status) &&
   nullableCents(v.price_cents) && nullableCents(v.deposit_cents) && isCutoff(v.cutoff_hours) && isInstant(v.deadline) &&
-  typeof v.can_change === 'boolean' && (v.client_action === null || v.client_action === 'rescheduled' || v.client_action === 'canceled')
+  typeof v.can_change === 'boolean' && (v.client_action === null || v.client_action === 'rescheduled' || v.client_action === 'canceled') &&
+  isContact(v.contact_phone)
 
 export const validSlug = (slug: string) => /^[a-z0-9]{10,32}$/.test(slug)
 export function validManageToken(token: string) { return /^[a-z0-9]{24}$/.test(token) }
@@ -73,9 +76,10 @@ function linkPath(businessId: string): ApiPath {
 export async function getBookingLink(businessId: string, signal: AbortSignal) {
   return (await request(linkPath(businessId), isBookingLink, { signal })).data
 }
-export async function setBookingLink(businessId: string, enabled: boolean, regenerate: boolean, csrfToken: string, signal: AbortSignal, cutoffHours?: number) {
+export async function setBookingLink(businessId: string, enabled: boolean, regenerate: boolean, csrfToken: string, signal: AbortSignal, cutoffHours?: number, contactPhone?: string) {
   return (await request(linkPath(businessId), isBookingLink, {
-    method: 'PUT', body: { enabled, regenerate, ...(cutoffHours === undefined ? {} : { cutoff_hours: cutoffHours }) }, csrfToken, signal,
+    method: 'PUT', body: { enabled, regenerate, ...(cutoffHours === undefined ? {} : { cutoff_hours: cutoffHours }),
+      ...(contactPhone === undefined ? {} : { contact_phone: contactPhone }) }, csrfToken, signal,
   })).data
 }
 export async function getPublicBusiness(slug: string, signal: AbortSignal) {

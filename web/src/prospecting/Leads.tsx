@@ -14,7 +14,7 @@ import { Form, InputField, SelectField, SubmitButton, TextareaField } from '../c
 import { Icon } from '../components/Icon'
 import { PageHeader } from '../components/PageHeader'
 import { formatPhone, initials } from '../format'
-import { publicPhone } from '../public/PublicBooking'
+import { publicPhone } from '../format'
 import { businessQueryKey } from '../query'
 
 const stageHints: Record<LeadStage, string> = {

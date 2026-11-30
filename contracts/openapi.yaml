@@ -1312,6 +1312,7 @@ paths:
                 enabled: {type: boolean}
                 regenerate: {type: boolean}
                 cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+                contact_phone: {type: string, maxLength: 64, description: 'WhatsApp do negocio mostrado as clientes; vazio apaga, ausente mantem.'}
       responses:
         '200':
           description: Configuracao salva.
@@ -1984,6 +1985,7 @@ paths:
                   timezone: {type: string}
                   lead_minutes: {type: integer}
                   horizon_days: {type: integer}
+                  contact_phone: {$ref: '#/components/schemas/ContactPhone'}
                   services:
                     type: array
                     items:
@@ -2070,6 +2072,7 @@ paths:
                   id: {$ref: '#/components/schemas/ID'}
                   manage_token: {$ref: '#/components/schemas/ManageToken'}
                   cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+                  contact_phone: {$ref: '#/components/schemas/ContactPhone'}
                   business_name: {type: string}
                   timezone: {type: string}
                   service_name: {type: string}
@@ -3009,11 +3012,13 @@ components:
     BookingLink:
       type: object
       additionalProperties: false
-      required: [enabled, cutoff_hours]
+      required: [enabled, cutoff_hours, contact_phone]
       properties:
         enabled: {type: boolean}
         slug: {type: string, pattern: '^[a-z0-9]{10,32}$'}
         cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+        contact_phone: {oneOf: [{$ref: '#/components/schemas/ContactPhone'}, {type: string, maxLength: 0}]}
+    ContactPhone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$', description: 'WhatsApp do negocio (E.164).'}
     BufferMinutes: {type: integer, minimum: 0, maximum: 120, description: 'Intervalo livre depois do atendimento (limpeza, preparo).'}
     CutoffHours: {type: integer, minimum: 0, maximum: 168, description: 'Antecedencia minima (horas) para a cliente remarcar ou cancelar pelo link.'}
     ManageToken: {type: string, pattern: '^[a-z0-9]{24}$'}
@@ -3044,6 +3049,7 @@ components:
         price_cents: {oneOf: [{$ref: '#/components/schemas/PriceCents'}, {type: 'null'}]}
         deposit_cents: {oneOf: [{type: integer, minimum: 1}, {type: 'null'}]}
         cutoff_hours: {$ref: '#/components/schemas/CutoffHours'}
+        contact_phone: {$ref: '#/components/schemas/ContactPhone'}
         deadline: {$ref: '#/components/schemas/Instant'}
         can_change: {type: boolean}
         client_action: {oneOf: [{type: string, enum: [rescheduled, canceled]}, {type: 'null'}]}

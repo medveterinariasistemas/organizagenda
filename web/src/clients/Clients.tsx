@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
-import { clientHistory, consentHistory, getClient, getPermissions, isClient, isPhone, listClients, saveClient, saveConsent, type Client, type ClientListItem, type Permission, type Permissions } from '../api/clients'
+import { clientHistory, consentHistory, getClient, getPermissions, isClient, listClients, saveClient, saveConsent, type Client, type ClientListItem, type Permission, type Permissions } from '../api/clients'
 import type { Business, Session } from '../api/identity'
 import { errorMessage, useAuth } from '../auth'
 import { isInstant } from '../api/contracts'
@@ -11,7 +11,7 @@ import { EmptyState, ErrorState, PendingState, Toast } from '../components/feedb
 import { DateTimeField, Form, InputField, SelectField, SubmitButton } from '../components/form'
 import { businessQueryKey } from '../query'
 import { Icon } from '../components/Icon'
-import { dayText, formatPhone, initials, sinceText } from '../format'
+import { dayText, formatPhone, initials, isPhoneInput, publicPhone, sinceText } from '../format'
 
 export const purposeLabel = { campaign: 'Campanhas', reminder: 'Lembretes' }
 export const permissionLabel = { granted: 'Autorizado', revoked: 'Revogado', not_granted: 'Não autorizado' }
@@ -212,9 +212,9 @@ export function ClientProfile({ business, session, initial, saved, close, layout
     {status && <Toast message={status} tone={/^(Cliente salva|Consentimento registrado)\.$/.test(status) ? 'success' : 'info'} />}
     <Form id={formId} legend="Dados" pending={pending} onSubmit={() => {
       setValidation(true)
-      if (!name.trim() || (phone.trim() && !isPhone(phone.trim()))) return
+      if (!name.trim() || (phone.trim() && !isPhoneInput(phone))) return
       void run(async signal => {
-        const result = await saveClient(business.id, current?.id, name.trim(), phone.trim(), current?.version, session.csrf_token, signal)
+        const result = await saveClient(business.id, current?.id, name.trim(), publicPhone(phone), current?.version, session.csrf_token, signal)
         if (signal.aborted) return
         const changed = current && result.destination_version !== current.destination_version
         const created = !current
@@ -232,8 +232,9 @@ export function ClientProfile({ business, session, initial, saved, close, layout
     }}>
       <InputField label="Nome da cliente" value={name} maxLength={160} onChange={e => setName(e.target.value)} error={validation && !name.trim() ? 'Informe o nome.' : undefined} />
       <InputField label="Telefone WhatsApp" type="tel" value={phone} onChange={e => setPhone(e.target.value)}
-        hint="Opcional, com + e código do país. Trocar o número pede novo consentimento."
-        error={validation && phone.trim() && !isPhone(phone.trim()) ? 'Informe telefone com + e código do país válido.' : undefined} />
+        inputMode="tel" placeholder="(27) 99999-9999"
+        hint="Opcional, com DDD. Número de fora do Brasil: comece com + e o código do país. Trocar o número pede novo consentimento."
+        error={validation && phone.trim() && !isPhoneInput(phone) ? 'Confira o telefone com DDD.' : undefined} />
     </Form>
     {current && <>
       <nav className="profile-sections" aria-label="Seções do perfil">

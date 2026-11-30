@@ -161,6 +161,25 @@ function mount(handler: Handler = () => undefined, role: 'owner' | 'organizer' =
       expect(screen.getByLabelText('Horário disponível')).toHaveValue('2030-01-07T15:00:00-03:00')
       expect(writes).toHaveLength(0)
     })
+    it('registers a new client from the appointment form and selects her', async () => {
+      const posts: unknown[] = []
+      const created = { id: id(77), business_id: business.id, name: 'Joana Nova', phone: '+5527999990000', version: 1, destination_version: 1 }
+      mount((url, init) => {
+        if (url.pathname.endsWith('/clients') && init.method === 'POST') { posts.push(JSON.parse(String(init.body))); return json(created) }
+        if (url.pathname.endsWith('/clients') && url.searchParams.get('q')) return json({ items: [] })
+        return undefined
+      })
+      await screen.findByText(/Nenhuma profissional cadastrada|Equipe de hoje/)
+      fireEvent.click(screen.getByRole('button', { name: 'Novo agendamento' }))
+      fireEvent.change(await screen.findByLabelText('Buscar cliente'), { target: { value: 'Joana Nova' } })
+      expect(await screen.findByText('Nenhuma cliente encontrada com “Joana Nova”.')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: 'Cadastrar nova cliente' }))
+      expect(screen.getByLabelText('Nome da nova cliente')).toHaveValue('Joana Nova')
+      fireEvent.change(screen.getByLabelText('WhatsApp da nova cliente'), { target: { value: '(27) 99999-0000' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Cadastrar e selecionar' }))
+      await waitFor(() => expect(screen.getByLabelText('Cliente do agendamento')).toHaveValue(id(77)))
+      expect(posts).toEqual([{ name: 'Joana Nova', phone: '+5527999990000' }])
+    })
     it('retains the selected client while changing the search filter', async () => {
       mount(url => {
         if (url.pathname.endsWith('/appointments') && url.searchParams.get('date') === '2030-01-07') return json({ date: '2030-01-07', timezone: business.timezone, items: [scheduled] })
@@ -291,15 +310,36 @@ function mount(handler: Handler = () => undefined, role: 'owner' | 'organizer' =
         if (url.pathname.endsWith('/appointments') && url.searchParams.get('date') === '2030-01-07') return json({ date: '2030-01-07', timezone: business.timezone, items: [result] })
         return undefined
       })
+      // "Realizado" só depois do início: o relógio do navegador já passou das 9h de 07/01/2030.
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2030-01-07T12:30:00Z'))
       await openEditing()
       fireEvent.change(screen.getByLabelText('Resultado do atendimento'), { target: { value: 'completed' } })
       fireEvent.click(screen.getByRole('button', { name: 'Registrar resultado' }))
       await screen.findByText('Resultado registrado.')
+      now.mockRestore()
       expect(body).toEqual({ status: 'completed', expected_version: 2 })
       expect(screen.getByText(/Este agendamento já foi encerrado/)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Salvar agendamento' })).not.toBeInTheDocument()
       expect(screen.queryByLabelText('Resultado do atendimento')).not.toBeInTheDocument()
       expect(screen.getByRole('region', { name: 'Auditoria do agendamento' })).toBeInTheDocument()
+    })
+    it('blocks "Realizado" before the start and asks twice before canceling', async () => {
+      const bodies: unknown[] = []
+      mount((url, init) => {
+        if (url.pathname.endsWith('/outcomes')) { bodies.push(JSON.parse(String(init.body))); return json({ ...scheduled, status: 'canceled', version: 3 }) }
+        if (url.pathname.endsWith('/appointments') && url.searchParams.get('date') === '2030-01-07') return json({ date: '2030-01-07', timezone: business.timezone, items: [scheduled] })
+        return undefined
+      })
+      await openEditing()
+      const outcome = screen.getByLabelText('Resultado do atendimento')
+      expect(within(outcome).getByRole('option', { name: /Realizado \(depois do início\)/ })).toBeDisabled()
+      fireEvent.change(outcome, { target: { value: 'canceled' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Registrar resultado' }))
+      expect(await screen.findByText(/não dá para desfazer/)).toBeInTheDocument()
+      expect(bodies).toEqual([])
+      fireEvent.click(screen.getByRole('button', { name: 'Sim, cancelar agendamento' }))
+      await screen.findByText('Resultado registrado.')
+      expect(bodies).toEqual([{ status: 'canceled', expected_version: 2 }])
     })
   })
 describe('price and manual deposit', () => {
