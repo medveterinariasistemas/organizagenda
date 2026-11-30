@@ -78,8 +78,8 @@ func run(ctx context.Context) error {
 	if err := db.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int, current_user").Scan(&version, &role); err != nil {
 		return errors.New("cannot connect to migration database")
 	}
-	if version < 180000 || version >= 190000 || role != "organizagenda_migrator" {
-		return errors.New("migrations require PostgreSQL 18 and the organizagenda_migrator role")
+	if version < 170000 || version >= 190000 || role != "organizagenda_migrator" {
+		return errors.New("migrations require PostgreSQL 17 or 18 and the organizagenda_migrator role")
 	}
 	locker, err := lock.NewPostgresSessionLocker()
 	if err != nil {

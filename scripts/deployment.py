@@ -202,7 +202,7 @@ def verify_deployment(args, base):
         run([*compose, "--profile", "runtime", "--profile", "tools", "build"], env)
         migrate(compose, env)
         version = sql(args.engine, container, env, "SELECT max(version_id)::text || ':' || count(*)::text FROM goose_db_version WHERE is_applied")
-        require(version == "29:30", "deployment migration inventory did not match the reviewed release")
+        require(version == "30:31", "deployment migration inventory did not match the reviewed release")
         migrate(compose, env)
         require(sql(args.engine, container, env, "SELECT max(version_id)::text || ':' || count(*)::text FROM goose_db_version WHERE is_applied") == version,
                 "repeated migration applied versions twice")

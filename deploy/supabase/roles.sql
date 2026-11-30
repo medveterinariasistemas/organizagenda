@@ -10,7 +10,7 @@ CREATE ROLE organizagenda_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOR
 CREATE ROLE organizagenda_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
   PASSWORD 'TROQUE-PELA-SENHA-DA-APLICACAO';
 
-GRANT USAGE, CREATE ON SCHEMA public TO organizagenda_migrator;
+GRANT USAGE, CREATE ON SCHEMA public TO organizagenda_migrator WITH GRANT OPTION;
 GRANT USAGE ON SCHEMA extensions TO organizagenda_migrator, organizagenda_app;
 
 -- A migração 00001 pede btree_gist; no Supabase a extensão fica no schema "extensions".
@@ -18,8 +18,6 @@ CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA extensions;
 ALTER ROLE organizagenda_migrator SET search_path = public, extensions;
 ALTER ROLE organizagenda_app SET search_path = public, extensions;
 
--- As tabelas do app não são expostas pela Data API (PostgREST): anon e authenticated
--- não recebem nenhum privilégio sobre o que o migrador criar.
-ALTER DEFAULT PRIVILEGES FOR ROLE organizagenda_migrator IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE organizagenda_migrator IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated;
-ALTER DEFAULT PRIVILEGES FOR ROLE organizagenda_migrator IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated, PUBLIC;
+-- As tabelas do app não aparecem na Data API (PostgREST): os privilégios padrão do
+-- Supabase para anon/authenticated valem para objetos criados por "postgres", não pelo
+-- migrador; e as migrações só concedem acesso a organizagenda_app.

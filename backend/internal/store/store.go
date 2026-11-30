@@ -40,9 +40,9 @@ func Open(ctx context.Context, connectionURL string) (*Store, error) {
 		pool.Close()
 		return nil, errors.New("database connection unavailable")
 	}
-	if version < 180000 || version >= 190000 || role != "organizagenda_app" {
+	if version < 170000 || version >= 190000 || role != "organizagenda_app" {
 		pool.Close()
-		return nil, errors.New("runtime requires PostgreSQL 18 and the organizagenda_app role")
+		return nil, errors.New("runtime requires PostgreSQL 17 or 18 and the organizagenda_app role")
 	}
 	return &Store{Pool: pool}, nil
 }

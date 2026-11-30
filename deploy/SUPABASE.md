@@ -84,7 +84,7 @@ para testar o pacote.
 ## 4. Banco de dados
 
 1. No **SQL Editor**, rode `deploy/supabase/roles.sql`. Antes, troque as duas senhas.
-   O script cria:
+   O script cria (PostgreSQL 17 ou 18; o Supabase usa o 17):
    - `organizagenda_migrator`, dono das tabelas;
    - `organizagenda_app`, para a API e o worker.
 
@@ -103,6 +103,9 @@ deploy/secrets/container_application_database_url
 
    As mesmas URLs vão em `migration_database_url` e `application_database_url`, que são
    usadas fora dos containers.
+
+   Guarde esses arquivos numa pasta própria (por exemplo `deploy/secrets/supabase/`) e aponte
+   `SECRETS_DIR=./secrets/supabase` no `deploy/.env`.
 
 4. Rode as migrações e suba sem o Postgres local:
 

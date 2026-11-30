@@ -49,8 +49,8 @@ func NewDatabase(t testing.TB) *Database {
 		rolsuper OR rolcreatedb FROM pg_roles WHERE rolname = current_user`).Scan(&version, &allowed); err != nil {
 		t.Fatal("testkit: cannot check test administrator")
 	}
-	if version < 180000 || version >= 190000 || !allowed {
-		t.Fatal("testkit: explicit administrator must be PostgreSQL 18 with CREATEDB")
+	if version < 170000 || version >= 190000 || !allowed {
+		t.Fatal("testkit: explicit administrator must be PostgreSQL 17 or 18 with CREATEDB")
 	}
 	var suffix [12]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
