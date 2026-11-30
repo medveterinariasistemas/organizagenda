@@ -32,7 +32,7 @@ test('client profiles preserve completed history and destination-specific indepe
 
   await page.getByRole('button', { name: 'Nova cliente' }).click()
   await profile.getByLabel('Nome da cliente').fill('Cliente consentimento')
-  for (const [phone, local] of [['11999999999', true], ['+999123456789', false], ['+55', false], ['++5511999999999', true]] as const) {
+  for (const [phone, local] of [['1199999', true], ['+999123456789', false], ['+55', true], ['++5511999999999', true]] as const) {
     await profile.getByLabel('Telefone WhatsApp').fill(phone)
     const response = local ? undefined : page.waitForResponse(response =>
       response.url().endsWith(`/businesses/${f.catalogBusinessId}/clients`) && response.request().method() === 'POST')
@@ -41,9 +41,9 @@ test('client profiles preserve completed history and destination-specific indepe
       expect((await response).status()).toBe(422)
       await expect(profile.getByRole('alert')).toContainText('Confira os dados informados.')
     } else {
-      await expect(profile.getByText('Informe telefone com + e código do país válido.')).toBeVisible()
+      await expect(profile.getByText('Confira o telefone com DDD.')).toBeVisible()
       await expect(profile.getByLabel('Telefone WhatsApp')).toHaveAttribute('aria-invalid', 'true')
-      await expect(profile.getByLabel('Telefone WhatsApp')).toHaveAccessibleDescription(/Informe telefone com \+ e código do país válido\./)
+      await expect(profile.getByLabel('Telefone WhatsApp')).toHaveAccessibleDescription(/Confira o telefone com DDD\./)
     }
     await expect(profile.getByText('Cliente salva.', { exact: true })).toHaveCount(0)
     await expect(profile.getByLabel('Nome da cliente')).toHaveValue('Cliente consentimento')

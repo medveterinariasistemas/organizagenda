@@ -143,16 +143,18 @@ test('daily agenda uses real dates, professional filters and isolated business d
     await editor.getByLabel('Resultado do atendimento').selectOption(value)
     const response = page.waitForResponse(response => response.url().endsWith(`${appointmentPath}/outcomes`) && response.request().method() === 'POST')
     await editor.getByRole('button', { name: 'Registrar resultado', exact: true }).click()
+    // Cancelar pede uma segunda confirmação antes de enviar.
+    if (value === 'canceled') await editor.getByRole('button', { name: 'Sim, cancelar agendamento', exact: true }).click()
     const result = await response
     expect(result.status()).toBe(expectedStatus)
     return result.json() as Promise<Appointment>
   }
-  // The actual server clock, not the browser clock, rejects future attendance.
-  await outcome('completed', 409)
-  await expect(editor.getByRole('button', { name: 'Salvar agendamento', exact: true })).toBeDisabled()
-  await editor.getByRole('button', { name: 'Carregar versão atual' }).click()
-  await expect(editor.getByText('Versão atual', { exact: true })).toBeVisible()
-  await editor.getByRole('button', { name: 'Usar versão revisada e manter minha entrada' }).click()
+  // The browser blocks future attendance up front; the server clock still rejects it on its own.
+  await expect(editor.getByLabel('Resultado do atendimento').locator('option[value="completed"]')).toBeDisabled()
+  const futureAttendance = await page.request.post(`${appointmentPath}/outcomes`, {
+    headers: { ...headers, 'Idempotency-Key': `future-${Date.now()}` }, data: { status: 'completed', expected_version: saved.version },
+  })
+  expect(futureAttendance.status()).toBe(409)
   saved = await outcome('confirmed')
   expect(saved.version).toBe(2)
   expect(saved.schedule_revision).toBe(1)

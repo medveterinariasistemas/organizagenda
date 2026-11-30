@@ -45,7 +45,9 @@ test('real weekly hours, independent blocks, reservation conflicts, stale review
   await page.getByLabel('Fim Segunda-feira 1').fill('09:00')
   await page.getByRole('button', { name: 'Salvar semana', exact: true }).click()
   await expect(page.getByLabel('Fim Segunda-feira 1')).toHaveAttribute('aria-invalid', 'true')
-  await expect(page.getByRole('alert')).toBeFocused()
+  // O foco vai para o campo com problema.
+  await expect(page.getByLabel('Fim Segunda-feira 1')).toBeFocused()
+  await expect(page.getByRole('alert')).toContainText('Revise os horários de Segunda-feira')
   await page.getByLabel('Fim Segunda-feira 1').fill('24:00')
   let release!: () => void
   let arrived!: () => void
