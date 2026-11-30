@@ -27,6 +27,7 @@ import { BrandPitch, Logo } from './brand/Logo'
 import { Leads } from './prospecting/Leads'
 import { MyResults, OrganizerReportPage, OrganizerResults } from './results/Results'
 import { NotificationBell } from './components/Notifications'
+import { PageTitleSlot } from './components/PageHeader'
 import { Signup } from './growth/Signup'
 import { Invitations } from './growth/Invitations'
 import { Waitlist } from './growth/Waitlist'
@@ -319,8 +320,9 @@ function Workspace({ businesses, session, catalogKind, availability = false, cli
     void clearBusinessContext(client, session.id).then(() => { if (active) setReady(businessId) })
     return () => { active = false }
   }, [businessId, client, session.id])
-  if (!business) return <EmptyState title="Negócio não disponível"><p>O negócio não foi encontrado entre seus vínculos ativos.</p><Link to="/">Voltar aos meus negócios</Link></EmptyState>
-  if (ready !== businessId) return <PendingState label="Preparando contexto do negócio…" />
+  // Sem o menu do negócio, o menu da conta continua lá (Meus negócios, Convites, Sair).
+  if (!business) return <><AccountSidebar session={session} /><div className="workspace-content"><EmptyState title="Negócio não disponível"><p>O negócio não foi encontrado entre seus vínculos ativos.</p><Link to="/">Voltar aos meus negócios</Link></EmptyState></div></>
+  if (ready !== businessId) return <><AccountSidebar session={session} /><div className="workspace-content"><PendingState label="Preparando contexto do negócio…" /></div></>
   const manages = business.roles.includes('owner')
   // CRM, campanhas, reativação, comunicações e WhatsApp são trabalho da organizadora de agendas.
   const organizes = business.roles.includes('organizer')
@@ -362,17 +364,19 @@ function Workspace({ businesses, session, catalogKind, availability = false, cli
   return <section className="workspace-shell" data-session-context={session.id} data-business-context={business.id}>
     <aside className="workspace-sidebar">
       <Link className="sidebar-brand" to="/" aria-label="Ganiza — início"><Logo tone="dark" mark={28} labelled={false} /></Link>
-      <div className="sidebar-context">
+      {/* O cartão do negócio é também o seletor: leva à lista de negócios. */}
+      <Link className="sidebar-context" to="/" aria-label="Trocar negócio">
         <span className="sidebar-context-avatar" aria-hidden="true">{initials(business.name)}</span>
-        <div className="sidebar-context-text"><h1>{business.name}</h1><p>{bondLabel(business.roles)}</p></div>
-      </div>
+        <span className="sidebar-context-text"><h1>{business.name}</h1><span>{bondLabel(business.roles)}</span></span>
+        <Icon name="selector" />
+      </Link>
       <nav aria-label="Navegação do negócio">
         {groups.map(group => <div className="navigation-group" key={group.label}>
           <p className="navigation-label">{group.label}</p>
           {group.items.map(link)}
         </div>)}
-        <Link className="switch-business" to="/"><Icon name="selector" /><span>Trocar negócio</span></Link>
       </nav>
+      <AccountPanel session={session} />
     </aside>
     <div className="workspace-content">
     {crmArea && !organizes ? <OrganizerOnly business={business} area={crmItems.find(item => item.active)?.label ?? 'CRM e marketing'} /> : finance && manages ? <Finance key={`${session.id}:${business.id}:finance`} business={business} session={session} /> : finance ? <EmptyState title="Somente a responsável"><p>O financeiro do negócio é visto só pela responsável.</p></EmptyState> : waitlist ? <Waitlist key={`${session.id}:${business.id}:waitlist`} business={business} session={session} /> : report ? <OrganizerReportPage key={`${session.id}:${business.id}:report`} business={business} session={session} /> : prospecting ? <Leads key={`${session.id}:${business.id}:prospecting`} business={business} session={session} /> : results ? <OrganizerResults key={`${session.id}:${business.id}:results`} business={business} session={session} /> : booking ? <BookingLink key={`${session.id}:${business.id}:booking`} business={business} session={session} /> : messages ? <Messages key={`${session.id}:${business.id}:messages`} business={business} session={session} /> : reactivation ? <Reactivation key={`${session.id}:${business.id}:reactivation`} business={business} session={session} /> : campaigns ? <Campaigns key={`${session.id}:${business.id}:campaigns`} business={business} session={session} /> : whatsapp ? <WhatsApp key={`${session.id}:${business.id}:whatsapp`} business={business} session={session} /> : crm ? <CRM key={`${session.id}:${business.id}:crm`} business={business} session={session} /> : clients ? (clientId ? <ClientPage key={`${session.id}:${business.id}:client:${clientId}`} business={business} session={session} clientId={clientId} /> : <Clients key={`${session.id}:${business.id}:clients`} business={business} session={session} />) : availability ? <Availability key={`${session.id}:${business.id}:availability`} business={business} session={session} /> : catalogKind ? <Catalog key={`${session.id}:${business.id}:${catalogKind}`} kind={catalogKind} business={business} session={session} /> : <Agenda key={`${session.id}:${business.id}:agenda`} business={business} session={session} />}
@@ -437,13 +441,70 @@ const SECTIONS: Record<string, string> = {
   booking: 'Link de agendamento', prospecting: 'Prospecção', results: 'Resultados', waitlist: 'Lista de espera', finance: 'Financeiro',
 }
 
-function sectionLabel(pathname: string) {
-  return SECTIONS[pathname.split('/')[3] ?? ''] ?? ''
+
+const ACCOUNT_SECTIONS: Record<string, { label: string; icon: IconName }> = {
+  '': { label: 'Meus negócios', icon: 'grid' }, convites: { label: 'Convites', icon: 'mail' },
+  resultados: { label: 'Meus resultados', icon: 'trend' }, admin: { label: 'Administração', icon: 'shield' },
+}
+const SECTION_ICONS: Record<string, IconName> = {
+  agenda: 'calendar', clients: 'users', team: 'team', services: 'scissors', availability: 'clock', campaigns: 'campaign',
+  whatsapp: 'message', crm: 'chart', reactivation: 'refresh', messages: 'history', booking: 'link', prospecting: 'funnel',
+  results: 'trend', report: 'trend', waitlist: 'hourglass', finance: 'money',
+}
+
+/** Ícone e nome da seção atual, para o cabeçalho do topo. */
+function sectionOf(pathname: string): { label: string; icon: IconName } {
+  const parts = pathname.split('/')
+  if (parts[1] === 'businesses') {
+    const key = parts[3] ?? 'agenda'
+    return { label: SECTIONS[key] ?? (key === 'report' ? 'Resultados' : 'Agenda'), icon: SECTION_ICONS[key] ?? 'calendar' }
+  }
+  return ACCOUNT_SECTIONS[parts[1] ?? ''] ?? { label: 'Ganiza', icon: 'home' }
+}
+
+/** Rodapé do menu lateral: atalhos da conta, quem está conectada e Sair. */
+function AccountPanel({ session }: { session: Session }) {
+  const { logout } = useAuth()
+  const { pathname } = useLocation()
+  const current = (path: string) => pathname === path ? 'page' as const : undefined
+  return <div className="account-panel">
+    <nav aria-label="Navegação da conta">
+      <Link to="/" aria-current={current('/')}><Icon name="grid" /><span>Meus negócios</span></Link>
+      <ResultsLink session={session} current={current('/resultados')} />
+      {!session.account.administrator && <InvitationsLink session={session} current={current('/convites')} />}
+      {session.account.administrator && <Link to="/admin" aria-current={current('/admin')}><Icon name="shield" /><span>Administração</span></Link>}
+    </nav>
+    <div className="account-row">
+      <span className="account-avatar" aria-hidden="true">{initials(session.account.name)}</span>
+      <span className="account-name">{session.account.name}</span>
+      <button type="button" className="logout-button" onClick={() => { void logout() }}><Icon name="logout" /><span>Sair</span></button>
+    </div>
+  </div>
+}
+
+/** Menu lateral das telas da conta (fora de um negócio): marca e atalhos da conta. */
+function AccountSidebar({ session }: { session: Session }) {
+  return <aside className="workspace-sidebar">
+    <Link className="sidebar-brand" to="/" aria-label="Ganiza — início"><Logo tone="dark" mark={28} labelled={false} /></Link>
+    <AccountPanel session={session} />
+  </aside>
+}
+
+/** Nome do negócio aberto, para o cabeçalho (só lê a lista de negócios já carregada). */
+function HeaderBusiness({ session, businessId }: { session: Session; businessId: string }) {
+  const { protectedCall } = useAuth()
+  const businesses = useQuery({
+    queryKey: businessQueryKey({ sessionKey: session.id, businessId: '@selection' }, 'businesses'),
+    queryFn: ({ signal }) => protectedCall(() => listBusinesses(signal)),
+    enabled: false,
+  })
+  const name = businesses.data?.find(item => item.id === businessId)?.name
+  return name ? <span className="app-header-context"><span aria-hidden="true">/</span> {name}</span> : null
 }
 
 /** "Meus resultados" só para quem organiza a agenda de algum negócio. Só observa a
  * consulta de negócios já feita pela área autenticada: não busca nem provoca nova busca. */
-function ResultsLink({ session }: { session: Session }) {
+function ResultsLink({ session, current }: { session: Session; current?: 'page' | undefined }) {
   const { protectedCall } = useAuth()
   const businesses = useQuery({
     queryKey: businessQueryKey({ sessionKey: session.id, businessId: '@selection' }, 'businesses'),
@@ -451,11 +512,11 @@ function ResultsLink({ session }: { session: Session }) {
     enabled: false,
   })
   if (!businesses.data?.some(item => item.roles.includes('organizer'))) return null
-  return <Link to="/resultados"><Icon name="trend" />Meus resultados</Link>
+  return <Link to="/resultados" aria-current={current}><Icon name="trend" /><span>Meus resultados</span></Link>
 }
 
 /** Convites de organizadora: aparece para todas as contas, com o número de convites esperando resposta. */
-function InvitationsLink({ session }: { session: Session }) {
+function InvitationsLink({ session, current }: { session: Session; current?: 'page' | undefined }) {
   const { protectedCall } = useAuth()
   const invitations = useQuery({
     queryKey: businessQueryKey({ sessionKey: session.id, businessId: '@selection' }, 'invitations'),
@@ -464,8 +525,8 @@ function InvitationsLink({ session }: { session: Session }) {
     retry: false,
   })
   const waiting = invitations.data?.filter(item => item.status === 'pending' && item.incoming).length ?? 0
-  return <Link to="/convites" aria-label={waiting ? `Convites: ${waiting} aguardando resposta` : undefined}>
-    <Icon name="mail" />Convites{waiting > 0 && <span className="nav-count" aria-hidden="true">{waiting}</span>}
+  return <Link to="/convites" aria-current={current} aria-label={waiting ? `Convites: ${waiting} aguardando resposta` : undefined}>
+    <Icon name="mail" /><span>Convites</span>{waiting > 0 && <span className="nav-count" aria-hidden="true">{waiting}</span>}
   </Link>
 }
 
@@ -494,33 +555,39 @@ function Application() {
   useEffect(() => {
     if (state.status === 'signed-out' && location.pathname !== '/' && !publicPaths.has(location.pathname)) navigate('/', { replace: true })
   }, [state.status, location.pathname, navigate])
+  const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null)
   const session = state.status === 'authenticated' ? state.session : null
   const signedOut = state.status === 'signed-out'
-  const inWorkspace = Boolean(session && !session.account.password_change_required && location.pathname.startsWith('/businesses/'))
-  return <div className={inWorkspace ? 'application application--workspace' : signedOut ? 'application application--signed-out' : 'application'}>
+  // Toda tela logada tem a mesma moldura: menu lateral, cabeçalho padrão e o conteúdo numa folha branca.
+  const shell = Boolean(session && !session.account.password_change_required)
+  const inWorkspace = shell && location.pathname.startsWith('/businesses/')
+  const section = sectionOf(location.pathname)
+  const businessId = inWorkspace ? location.pathname.split('/')[2] : undefined
+  return <div className={shell ? `application application--workspace${inWorkspace ? '' : ' application--account'}` : signedOut ? 'application application--signed-out' : 'application'}>
     <a className="skip-link" href="#conteudo">Pular para o conteúdo</a>
     <header className="app-header">
-      {inWorkspace ? <p className="app-header-section">{sectionLabel(location.pathname)}</p> : <Link className="brand" to="/" aria-label="Ganiza — início">
+      {shell && session ? <div className="app-header-title">
+        <Icon name={section.icon} />
+        <span className="app-header-heading" ref={setTitleSlot} />
+        <p className="app-header-section">{section.label}</p>
+        {businessId && <HeaderBusiness session={session} businessId={businessId} />}
+      </div> : <Link className="brand" to="/" aria-label="Ganiza — início">
         <Logo tone="dark" mark={26} labelled={false} />
       </Link>}
-      {session ? <div className="account-menu">{!session.account.password_change_required && <Bell session={session} />}<span className="account-avatar" aria-hidden="true">{initials(session.account.name)}</span><span className="account-name">{session.account.name}</span>
-        {!session.account.password_change_required && <nav aria-label="Navegação da conta">
-          <Link to="/"><Icon name="grid" />Meus negócios</Link>
-          <ResultsLink session={session} />
-          {!session.account.administrator && <InvitationsLink session={session} />}
-          {session.account.administrator && <Link to="/admin"><Icon name="shield" />Administração</Link>}
-        </nav>}
-        <button type="button" className="logout-button" onClick={() => { void logout() }}><Icon name="logout" />Sair</button>
-      </div> : (location.pathname === '/cadastro' ? <Link className="environment-label" to="/">Já tenho conta · Entrar</Link>
-        : <Link className="environment-label" to="/cadastro"><Icon name="spark" />Criar conta</Link>)}
+      {shell && session ? <div className="header-actions"><Bell session={session} /></div>
+        : session ? <div className="account-menu"><span className="account-avatar" aria-hidden="true">{initials(session.account.name)}</span><span className="account-name">{session.account.name}</span>
+          <button type="button" className="logout-button" onClick={() => { void logout() }}><Icon name="logout" />Sair</button>
+        </div> : (location.pathname === '/cadastro' ? <Link className="environment-label" to="/">Já tenho conta · Entrar</Link>
+          : <Link className="environment-label" to="/cadastro"><Icon name="spark" />Criar conta</Link>)}
     </header>
+    {shell && session && !inWorkspace && <AccountSidebar session={session} />}
     <main id="conteudo" ref={mainRef} tabIndex={-1} className="app-main">
       {state.status === 'checking' || state.status === 'ending' ? <PendingState label={state.status === 'ending' ? 'Encerrando sessão…' : 'Consultando sessão…'} />
         : state.status === 'failed' ? <><h1>Não foi possível consultar sua sessão</h1><Failure error={state.error} retry={() => { void refresh() }} /></>
           : state.status === 'signed-out' ? (location.pathname === '/cadastro' ? <Signup />
             : location.pathname === '/redefinir-senha' ? <SetPassword /> : <Login name={loginName} setName={setLoginName} />)
             : state.session.account.password_change_required ? <PasswordChange />
-              : <Authenticated key={state.session.id} session={state.session} />}
+              : <PageTitleSlot.Provider value={titleSlot}><Authenticated key={state.session.id} session={state.session} /></PageTitleSlot.Provider>}
     </main>
     <footer className="app-footer"><span>Ganiza · Organizador de agendas</span><span>Agenda, clientes e equipe</span></footer>
   </div>

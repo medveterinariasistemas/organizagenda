@@ -118,7 +118,7 @@ describe('real identity navigation (mock network boundary only)', () => {
     for (const item of ['Campanhas', 'WhatsApp', 'CRM e indicadores', 'Reativação', 'Comunicações']) expect(navigation).not.toHaveTextContent(item)
     expect(screen.getByRole('link', { name: 'Agenda' })).toHaveAttribute('aria-current', 'page')
     expect(navigation.querySelectorAll('[aria-current="page"]')).toHaveLength(1)
-    expect(navigation.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(12)
+    expect(navigation.querySelectorAll('svg[aria-hidden="true"]')).toHaveLength(11)
     expect(localStorage.length).toBe(0)
     expect(sessionStorage.length).toBe(0)
   })
