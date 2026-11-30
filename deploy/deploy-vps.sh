@@ -223,7 +223,6 @@ if [[ ! -f /etc/letsencrypt/live/$DOMAIN/fullchain.pem && ! -f "$conf" ]]; then
   cat >"$conf" <<NGINX
 server {
     listen 80;
-    listen [::]:80;
     server_name $DOMAIN www.$DOMAIN;
     location /.well-known/acme-challenge/ { root /var/www/letsencrypt; }
     location / { return 404; }
@@ -255,16 +254,14 @@ upstream ganiza_api {
 
 server {
     listen 80;
-    listen [::]:80;
     server_name $DOMAIN www.$DOMAIN;
     location /.well-known/acme-challenge/ { root /var/www/letsencrypt; }
     location / { return 301 https://$DOMAIN\$request_uri; }
 }
 
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+    # nginx 1.18 (Ubuntu 22.04): http2 vai no listen.
+    listen 443 ssl http2;
     server_name www.$DOMAIN;
     ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
@@ -272,9 +269,8 @@ server {
 }
 
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
-    http2 on;
+    # nginx 1.18 (Ubuntu 22.04): http2 vai no listen.
+    listen 443 ssl http2;
     server_name $DOMAIN;
     ssl_certificate /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
